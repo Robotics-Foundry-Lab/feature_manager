@@ -106,6 +106,13 @@ class FeatureController:
         run_env = dict(os.environ)
         # The other features live in the same compose project; they are not orphans of this one
         run_env['COMPOSE_IGNORE_ORPHANS'] = 'true'
+        # Containers whose compose file passes START_BOOT_ID on to their entrypoint (object_detection)
+        # refuse to run in a later boot: Docker's restart: on-failure would otherwise start them at
+        # power-on, because a container still running at power-off counts as failed.
+        try:
+            run_env['START_BOOT_ID'] = BOOT_ID_FILE.read_text().strip()
+        except OSError:
+            pass
         run_env.update(env or {})
         LOG.info('%s: %s %s', feature.id, ' '.join(f'{k}={v}' for k, v in (env or {}).items()),
                  ' '.join(cmd))
