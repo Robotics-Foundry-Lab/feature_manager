@@ -181,6 +181,10 @@ class VoxelLayer extends FramedLayer {
     const idx = msg.block_indices;
     const index = ArrayBuffer.isView(idx) ? idx : Int32Array.from(idx.flatMap((i) => [i.x, i.y, i.z]));
     const now = performance.now();
+    // nvblox only keeps the map within map_clearing_radius_m of the robot and sends the cleared
+    // blocks as a message of only empty blocks. With "Forever" the viewer keeps them, so the explored
+    // map stays visible here although nvblox has dropped it from (GPU) memory.
+    if (!this.lifetimeMs && msg.blocks.length && msg.blocks.every((b) => !b.centers.length)) return;
     msg.blocks.forEach((block, i) => {
       const key = `${index[3 * i]},${index[3 * i + 1]},${index[3 * i + 2]}`;
       const centers = toFloat32(block.centers, ['x', 'y', 'z']);
@@ -324,6 +328,8 @@ class MeshLayer extends FramedLayer {
     const idx = msg.block_indices;
     const index = ArrayBuffer.isView(idx) ? idx : Int32Array.from(idx.flatMap((i) => [i.x, i.y, i.z]));
     const now = performance.now();
+    // Keep blocks nvblox cleared outside its radius (a message of only empty blocks), see VoxelLayer
+    if (!this.lifetimeMs && msg.blocks.length && msg.blocks.every((b) => !b.vertices.length)) return;
     msg.blocks.forEach((block, i) => {
       const key = `${index[3 * i]},${index[3 * i + 1]},${index[3 * i + 2]}`;
       this.remove(key);
