@@ -43,6 +43,15 @@ features:
     container: rplidar
     autostart: true
 
+  vl53l5cx:
+    display_name: ToF Imager (VL53L5CX)
+    description: >
+      8x8 time-of-flight distance sensor on I2C (/dev/i2c-7), publishes /pointcloud
+      (sensor read only while subscribed).
+    folder: VL53L5X
+    container: vl53l5cx
+    autostart: true
+
   transformations:
     display_name: Robot Model (TF)
     description: Publishes the URDF and the static transforms between the robot's sensors.
