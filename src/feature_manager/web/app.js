@@ -14,12 +14,17 @@ const state = {
   logs: {},              // feature id -> {source, startedAt}
   viewerConfig: {},      // `viewer` section of features.yml
   navigation: null,      // goal state from the feature manager, null without ROS
+  terminal: false,       // the server offers shells (Terminal tab)
+  filter: 'all',         // feature filter: all | running | stopped | issues
+  search: '',
 };
 
 let viewer = null;       // MapViewer, loaded on first visit of the 3D tab
 let detection = null;    // DetectionView, loaded on first visit of the Detection tab
+let terminal = null;     // TerminalView, loaded on first visit of the Terminal tab
+let terminalTarget = null; // feature to open a shell in, from a card's Shell button
 const DETECTION_FEATURE = 'object_detection';
-const TABS = ['features', 'map', 'detection'];
+const TABS = ['features', 'map', 'detection', 'terminal'];
 
 const $ = (root, sel) => root.querySelector(sel);
 
@@ -134,6 +139,12 @@ function buildOption(feature, opt, card) {
     input.addEventListener('change', () => setDraft(feature, opt.key, input.value));
   }
   input.id = inputId;
+  // Long descriptions are clamped to two lines; a click shows all of it
+  desc.title = 'Click to show more';
+  desc.addEventListener('click', () => {
+    wrap.dataset.expanded = String(wrap.dataset.expanded !== 'true');
+    desc.title = wrap.dataset.expanded === 'true' ? '' : 'Click to show more';
+  });
   wrap.append(row, desc);
   card.optionInputs[opt.key] = { opt, input, wrap, desc };
   return wrap;
@@ -160,12 +171,30 @@ function buildCard(feature) {
     btn.addEventListener('click', () => runAction(feature, btn.dataset.action));
   }
 
+  $(node, '.description').title = feature.description;
+  $(node, '.detail-desc').textContent = feature.description;
+  $(node, '.no-options').hidden = feature.options.length > 0;
+
+  // The logs stream while the row is open
   const logs = $(node, '.logs');
+  logs.open = false;
   logs.addEventListener('toggle', () => (logs.open ? openLogs(feature) : closeLogs(feature)));
+  const toggle = $(node, '.ft-toggle');
+  const setExpanded = (open) => {
+    node.dataset.expanded = String(open);
+    toggle.setAttribute('aria-expanded', String(open));
+    logs.open = open;
+  };
+  toggle.addEventListener('click', () => setExpanded(node.dataset.expanded !== 'true'));
+  // A click anywhere on the row opens it too, except on its buttons and links
+  $(node, '.ft-row').addEventListener('click', (ev) => {
+    if (ev.target.closest('button, a, input, select')) return;
+    setExpanded(node.dataset.expanded !== 'true');
+  });
 
   card.pill = $(node, '.pill');
   card.uptime = $(node, '.m-uptime');
-  card.uptimeLabel = $(node, '.m-uptime-label');
+  card.since = $(node, '.status-since');
   card.cpu = $(node, '.m-cpu');
   card.mem = $(node, '.m-mem');
   card.restarts = $(node, '.m-restarts');
@@ -177,6 +206,8 @@ function buildCard(feature) {
   card.buttons = Object.fromEntries(
     [...node.querySelectorAll('[data-action]')].map((b) => [b.dataset.action, b]));
   $(node, '.map-link').hidden = feature.id !== (state.viewerConfig.feature || 'navigation');
+  card.shellLink = $(node, '.shell-link');
+  card.shellLink.addEventListener('click', () => { terminalTarget = feature.id; });
   state.cards[feature.id] = card;
   return node;
 }
@@ -207,6 +238,7 @@ function updateCard(feature) {
   card.pill.textContent = text;
   card.pill.dataset.tone = tone;
   card.node.dataset.tone = tone;
+  card.node.dataset.running = String(Boolean(st.running));
 
   card.cpu.textContent = st.cpu_percent != null ? `${st.cpu_percent.toFixed(1)} %` : '–';
   card.mem.textContent = formatBytes(st.mem_bytes);
@@ -229,6 +261,7 @@ function updateCard(feature) {
     wrap.hidden = !optionVisible(opt, options);
   }
   if (feature.options.length) $(card.node, '.reset').hidden = dirty.size === 0;
+  card.node.dataset.edited = String(dirty.size > 0);
 
   const hints = hintsFor(feature, options);
   card.hints.replaceChildren(...hints.map((h) => {
@@ -238,6 +271,7 @@ function updateCard(feature) {
     return p;
   }));
 
+  card.node.dataset.attention = String(hints.length > 0 || Boolean(st.last_error));
   card.error.hidden = !st.last_error;
   $(card.error, 'pre').textContent = st.last_error || '';
 
@@ -248,29 +282,93 @@ function updateCard(feature) {
   b.stop.hidden = !running;
   b.restart.hidden = !running;
   b.apply.hidden = !(running && dirty.size);
+  card.shellLink.hidden = !(state.terminal && st.running);
   for (const btn of Object.values(b)) btn.disabled = busy || st.state === 'unknown';
 
   // Reconnect an open log view when the container (re)started
   const log = state.logs[feature.id];
-  if (card.logs.open && st.running && (!log || log.startedAt !== st.started_at)) openLogs(feature);
+  if (card.logs.open && st.running && document.body.dataset.tab === 'features'
+      && (!log || log.startedAt !== st.started_at)) openLogs(feature);
 }
 
 function updateUptime(feature) {
   const st = state.status[feature.id] || {};
   const card = state.cards[feature.id];
   const running = st.running && st.started_at;
-  card.uptimeLabel.textContent = running || !st.finished_at ? 'Uptime' : 'Stopped';
-  if (running) card.uptime.textContent = formatDuration(nowServer() - st.started_at);
-  else if (st.finished_at) card.uptime.textContent = formatDuration(nowServer() - st.finished_at);
-  else card.uptime.textContent = '–';
+  card.uptime.textContent = running ? formatDuration(nowServer() - st.started_at) : '–';
+  // When it stopped goes under the status badge, the Uptime column stays uptime only
+  card.since.textContent = !running && st.finished_at
+    ? `${formatDuration(nowServer() - st.finished_at)} ago` : '';
+}
+
+function hasIssue(feature) {
+  return describeState(state.status[feature.id]).tone === 'bad';
+}
+
+function matchesFilter(feature) {
+  const st = state.status[feature.id] || {};
+  const byState = {
+    all: true,
+    running: Boolean(st.running),
+    stopped: !st.running,
+    issues: hasIssue(feature),
+  }[state.filter];
+  if (!byState) return false;
+  const q = state.search.trim().toLowerCase();
+  return !q || [feature.id, feature.display_name, feature.description]
+    .some((text) => (text || '').toLowerCase().includes(q));
+}
+
+function applyFilter() {
+  let shown = 0;
+  for (const f of state.features) {
+    const visible = matchesFilter(f);
+    state.cards[f.id].node.hidden = !visible;
+    if (visible) shown++;
+  }
+  document.querySelector('.grid-empty').hidden = shown > 0 || !state.features.length;
 }
 
 function updateSummary() {
   const total = state.features.length;
-  const running = state.features.filter((f) => (state.status[f.id] || {}).running).length;
-  const pending = state.features.filter((f) => (state.status[f.id] || {}).pending).length;
+  const statuses = state.features.map((f) => state.status[f.id] || {});
+  const running = statuses.filter((st) => st.running).length;
+  const pending = statuses.filter((st) => st.pending).length;
+  const issues = state.features.filter(hasIssue);
+  const cpu = statuses.reduce((sum, st) => sum + (st.running && st.cpu_percent || 0), 0);
+  const mem = statuses.reduce((sum, st) => sum + (st.running && st.mem_bytes || 0), 0);
+
   document.getElementById('summary').textContent =
     `${running} of ${total} running${pending ? ` · ${pending} busy` : ''}`;
+  document.getElementById('ov-running').textContent = `${running} / ${total}`;
+  document.getElementById('ov-running-bar').style.width = `${total ? (100 * running) / total : 0}%`;
+  document.getElementById('ov-issues').textContent = String(issues.length);
+  document.getElementById('ov-issues-tile').dataset.tone = issues.length ? 'bad' : 'ok';
+  document.getElementById('ov-issues-note').textContent = issues.length
+    ? issues.map((f) => f.display_name).join(', ') : 'all healthy';
+  document.getElementById('ov-cpu').textContent = running ? `${cpu.toFixed(1)} %` : '–';
+  document.getElementById('ov-mem').textContent = running ? formatBytes(mem) : '–';
+  document.getElementById('ov-mem-note').textContent = running ? `in ${running} containers` : '\u00a0';
+
+  const counts = { all: total, running, stopped: total - running, issues: issues.length };
+  for (const el of document.querySelectorAll('[data-count]')) el.textContent = counts[el.dataset.count];
+  applyFilter();
+}
+
+function setupToolbar() {
+  for (const btn of document.querySelectorAll('[data-filter]')) {
+    btn.addEventListener('click', () => {
+      state.filter = btn.dataset.filter;
+      for (const b of document.querySelectorAll('[data-filter]')) {
+        b.setAttribute('aria-pressed', String(b === btn));
+      }
+      applyFilter();
+    });
+  }
+  document.getElementById('feature-search').addEventListener('input', (ev) => {
+    state.search = ev.target.value;
+    applyFilter();
+  });
 }
 
 function applySnapshot(snapshot) {
@@ -280,6 +378,7 @@ function applySnapshot(snapshot) {
   updateSummary();
   if (viewer && viewer.running) viewer.updateOverlay();
   if (detection) detection.update();
+  if (terminal) terminal.statusChanged();
 }
 
 // ---------------------------------------------------------------- actions
@@ -417,9 +516,26 @@ async function routeDetection(tab) {
   if (window.location.hash === '#detection') detection.start();
 }
 
+async function routeTerminal(tab) {
+  const view = document.getElementById('view-terminal');
+  view.hidden = tab !== 'terminal';
+  if (tab !== 'terminal') {
+    if (terminal) terminal.stop();
+    return;
+  }
+  if (!terminal) {
+    const { TerminalView } = await import('./terminal.js');
+    terminal = new TerminalView(view);
+  }
+  const target = terminalTarget;
+  terminalTarget = null;
+  if (window.location.hash === '#terminal') terminal.start(target);
+}
+
 async function route() {
   const hashTab = window.location.hash.slice(1);
-  const tab = TABS.includes(hashTab) ? hashTab : 'features';
+  let tab = TABS.includes(hashTab) ? hashTab : 'features';
+  if (tab === 'terminal' && !state.terminal) tab = 'features';
   document.body.dataset.tab = tab;
   document.getElementById('features').hidden = tab !== 'features';
   const mapView = document.getElementById('view-map');
@@ -427,7 +543,22 @@ async function route() {
   for (const link of document.querySelectorAll('[data-tab]')) {
     link.setAttribute('aria-selected', String(link.dataset.tab === tab));
   }
+  // Browsers keep at most 6 connections per host and every open log view holds one: pause
+  // them on the other tabs, so the terminal's keystrokes never wait for a free connection
+  for (const f of state.features) {
+    const card = state.cards[f.id];
+    if (!card.logs.open) continue;
+    if (tab !== 'features') closeLogs(f);
+    else if (!state.logs[f.id]) openLogs(f);
+  }
   routeDetection(tab).catch((err) => console.error(err));
+  routeTerminal(tab).catch((err) => {
+    console.error(err);
+    const empty = $(document.getElementById('view-terminal'), '.term-empty');
+    empty.hidden = false;
+    $(empty, 'strong').textContent = 'The terminal could not start';
+    $(empty, 'p').textContent = String(err.message || err);
+  });
   if (tab !== 'map') {
     if (viewer) viewer.stop();
     return;
@@ -471,7 +602,9 @@ async function init() {
     state.byId = Object.fromEntries(data.features.map((f) => [f.id, f]));
     state.viewerConfig = data.viewer || {};
     state.navigation = data.navigation;
-    const grid = document.getElementById('features');
+    state.terminal = Boolean(data.terminal);
+    document.querySelector('[data-tab="terminal"]').hidden = !state.terminal;
+    const grid = document.getElementById('feature-grid');
     grid.replaceChildren(...data.features.map(buildCard));
     applySnapshot(data.status);
     connectEvents();
@@ -485,5 +618,7 @@ async function init() {
   }
 }
 
+document.getElementById('host').textContent = window.location.hostname || 'localhost';
 trackTopbarHeight();
+setupToolbar();
 init();

@@ -31,6 +31,18 @@ stops and restarts them, with selectable options, from a web UI and over ROS top
   it again whenever NanoOWL restarts (which otherwise falls back to `NANOOWL_QUERY`). See
   [`detection.py`](src/feature_manager/feature_manager/detection.py).
 
+* **Terminal:** the Terminal tab opens bash shells in the browser (xterm.js): on the Jetson itself, in
+  the feature manager container (user `ros`, in the workspace, with the docker CLI) or, via *Shell*
+  on a card, `docker exec` into a running feature container. The Jetson shell is a login as the
+  owner of the workspace folder (`labor`; `sudo` asks for the password): a short-lived helper
+  container `fm-host-shell-*` (the feature manager's image, `--privileged --pid=host`) enters the
+  host with `nsenter` and is removed when the shell ends. Shells keep running when the tab is closed and can
+  be reopened from any browser until they exit or are ended there; at most 8 at once, and one nobody
+  opened for a day is closed. Output streams over SSE, keystrokes are JSON POSTs, see
+  [`terminal.py`](src/feature_manager/feature_manager/terminal.py). **Anyone who can reach port 8080
+  gets this shell, and with the docker socket that means root on the robot.** Only run it on a
+  trusted network, or turn it off with `--no-terminal` in `entrypoint.sh`.
+
 Start it with `cd .devcontainer && docker compose up -d --build`. The container rebuilds the package on
 every start and reads the config and web UI from the source tree, so edits only need
 `docker restart feature_manager`.

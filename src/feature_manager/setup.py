@@ -18,6 +18,7 @@ setup(
         ('share/' + package_name + '/web/vendor', glob('web/vendor/*')),
         ('share/' + package_name + '/web/viewer', glob('web/viewer/*')),
         ('share/' + package_name + '/web/models', glob('web/models/*')),
+        ('share/' + package_name + '/web/fonts', glob('web/fonts/*')),
     ],
     install_requires=['setuptools', 'PyYAML', 'docker', 'fastapi', 'uvicorn'],
     zip_safe=True,

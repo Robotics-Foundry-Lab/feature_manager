@@ -1,6 +1,7 @@
 """HTTP API and static web UI for the feature manager."""
 
 import asyncio
+import base64
 import json
 import logging
 from pathlib import Path
@@ -15,6 +16,7 @@ from pydantic import BaseModel
 
 from .controller import FeatureController
 from .nav_goal import ACTIVE
+from .terminal import TerminalManager
 from .trajectory import clean_name, Route, TrajectoryStore
 
 LOG = logging.getLogger('feature_manager.web')
@@ -49,6 +51,24 @@ class Threshold(BaseModel):
     threshold: float
 
 
+class TerminalOpen(BaseModel):
+    target: str = 'local'
+    cols: int = 80
+    rows: int = 24
+
+
+class TerminalInput(BaseModel):
+    data: str
+
+
+class TerminalSize(BaseModel):
+    cols: int
+    rows: int
+
+
+TERMINAL_INPUT_MAX = 64 * 1024
+
+
 class Goal(BaseModel):
     x: float
     y: float
@@ -73,10 +93,11 @@ class Trajectory(BaseModel):
 
 
 def create_app(controller: FeatureController, web_dir: Path, nav=None,
-               trajectories: TrajectoryStore = None, detection=None) -> FastAPI:
+               trajectories: TrajectoryStore = None, detection=None,
+               terminals: TerminalManager = None) -> FastAPI:
     """`nav` / `detection` are the NavGoalClient / DetectionView of the ROS node.
 
-    Both are None when running without ROS.
+    Both are None when running without ROS. `terminals` is None when the shell is turned off.
     """
     app = FastAPI(title='Feature Manager', docs_url='/api/docs', redoc_url=None)
 
@@ -93,6 +114,7 @@ def create_app(controller: FeatureController, web_dir: Path, nav=None,
             'status': controller.snapshot(),
             'viewer': controller.config.viewer,
             'navigation': nav.snapshot() if nav else None,
+            'terminal': terminals is not None,
         }
 
     @app.get('/api/status')
@@ -313,6 +335,97 @@ def create_app(controller: FeatureController, web_dir: Path, nav=None,
             finally:
                 if docker_stream is not None:
                     docker_stream.close()
+        return StreamingResponse(stream(), media_type='text/event-stream', headers=SSE_HEADERS)
+
+    # ------------------------------------------------------------------ terminal
+    # Keystrokes come as JSON POSTs: browsers send those cross-site only after a CORS preflight,
+    # which this server never allows, so another web page cannot type into a shell.
+
+    def terminals_or_404():
+        if terminals is None:
+            raise HTTPException(404, 'The terminal is turned off (--no-terminal).')
+        return terminals
+
+    def terminal_or_404(session_id: str):
+        try:
+            return terminals_or_404().get(session_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc).strip("'"))
+
+    @app.get('/api/terminal')
+    def terminal_list():
+        manager = terminals_or_404()
+        return {'sessions': manager.list(), 'targets': manager.targets()}
+
+    @app.post('/api/terminal', status_code=201)
+    def terminal_open(spec: TerminalOpen):
+        try:
+            return terminals_or_404().create(spec.target, spec.cols, spec.rows).to_dict()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc))
+        except OSError as exc:
+            raise HTTPException(500, f'Could not start the shell: {exc}')
+
+    @app.delete('/api/terminal/{session_id}')
+    def terminal_close(session_id: str):
+        terminal_or_404(session_id)
+        terminals.remove(session_id)
+        return {'ok': True}
+
+    @app.post('/api/terminal/{session_id}/input')
+    async def terminal_input(session_id: str, body: TerminalInput):
+        session = terminal_or_404(session_id)
+        data = body.data.encode('utf-8', errors='replace')
+        if len(data) > TERMINAL_INPUT_MAX:
+            raise HTTPException(413, 'Input too long, paste in smaller parts.')
+        try:
+            # A shell that does not read can block the write: keep it off the event loop
+            await asyncio.to_thread(session.write, data)
+        except (RuntimeError, OSError) as exc:
+            raise HTTPException(409, str(exc))
+        return {'ok': True}
+
+    @app.post('/api/terminal/{session_id}/resize')
+    def terminal_resize(session_id: str, size: TerminalSize):
+        terminal_or_404(session_id).resize(size.cols, size.rows)
+        return {'ok': True}
+
+    @app.get('/api/terminal/{session_id}/stream')
+    async def terminal_stream(session_id: str, request: Request, offset: int = 0):
+        session = terminal_or_404(session_id)
+        loop = asyncio.get_running_loop()
+        changed = asyncio.Event()
+
+        def wake():
+            loop.call_soon_threadsafe(changed.set)
+
+        async def stream():
+            pos = offset
+            session.add_waiter(wake)
+            try:
+                yield 'retry: 2000\n\n'
+                while not await request.is_disconnected():
+                    changed.clear()
+                    data, end = session.read(pos)
+                    if data:
+                        # base64: the browser hands raw bytes to xterm, which joins UTF-8
+                        # characters split between two reads
+                        yield _sse({'offset': end,
+                                    'data': base64.b64encode(data).decode('ascii')}, 'data')
+                    pos = end
+                    if session.exited:
+                        yield _sse({'exit_code': session.exit_code}, 'exit')
+                        break
+                    try:
+                        await asyncio.wait_for(changed.wait(), timeout=KEEPALIVE_S)
+                    except asyncio.TimeoutError:
+                        yield ': keepalive\n\n'
+                        continue
+                    await asyncio.sleep(0.01)  # gather a burst of output into one event
+            finally:
+                session.remove_waiter(wake)
         return StreamingResponse(stream(), media_type='text/event-stream', headers=SSE_HEADERS)
 
     @app.exception_handler(KeyError)

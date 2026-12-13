@@ -10,6 +10,7 @@ import uvicorn
 
 from .config import load_config
 from .controller import FeatureController
+from .terminal import TerminalManager
 from .trajectory import TrajectoryStore
 from .web import create_app
 
@@ -66,6 +67,8 @@ def main(argv=None):
     parser.add_argument('--no-autostart', action='store_true',
                         help='Do not start the autostart features on a new boot')
     parser.add_argument('--no-ros', action='store_true', help='Run without the ROS interface')
+    parser.add_argument('--no-terminal', action='store_true',
+                        help='Turn off the shell in the web UI (Terminal tab)')
     args, _ros_args = parser.parse_known_args(argv)
 
     logging.basicConfig(level=logging.INFO,
@@ -87,11 +90,15 @@ def main(argv=None):
         args.trajectories_file or args.state_file.parent / 'trajectories.json')
     LOG.info('Trajectories in %s', trajectories.path)
 
+    terminals = None if args.no_terminal else TerminalManager(controller, config.workspace_root)
+
     LOG.info('Web UI on http://%s:%d', args.host, args.port)
     try:
-        uvicorn.run(create_app(controller, args.web_dir, nav, trajectories, detection),
+        uvicorn.run(create_app(controller, args.web_dir, nav, trajectories, detection, terminals),
                     host=args.host, port=args.port, log_level='warning')
     finally:
+        if terminals:
+            terminals.shutdown()
         controller.shutdown()
         if ros:
             rclpy, node = ros

@@ -4,27 +4,92 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Feature Manager</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='%2334c47c'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='%232563eb'/%3E%3C/svg%3E">
+  <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="vendor/xterm.css">
   <link rel="stylesheet" href="style.css">
   <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
 </head>
 <body>
+  <svg xmlns="http://www.w3.org/2000/svg" hidden>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="i-map" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/></symbol>
+    <symbol id="i-scan" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3"/><rect x="7.5" y="7.5" width="9" height="9" rx="1"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></symbol>
+    <symbol id="i-restart" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V5.5a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"/></symbol>
+    <symbol id="i-logo" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4M9 12h.01M15 12h.01M9 16h6M2 12v3M22 12v3"/></symbol>
+  </svg>
+
   <header class="topbar">
-    <div class="brand">
-      <h1>Feature Manager</h1>
-      <span id="summary" class="summary">loading…</span>
-    </div>
+    <a class="brand" href="#features" aria-label="Feature Manager home">
+      <span class="brand-mark"><svg><use href="#i-logo"/></svg></span>
+      <span class="brand-text">
+        <span class="brand-name">Feature Manager</span>
+        <span class="brand-host" id="host"></span>
+      </span>
+    </a>
     <nav class="tabs" role="tablist">
-      <a href="#features" role="tab" data-tab="features">Features</a>
-      <a href="#map" role="tab" data-tab="map">3D Map</a>
-      <a href="#detection" role="tab" data-tab="detection">Detection</a>
+      <a href="#features" role="tab" data-tab="features"><svg><use href="#i-grid"/></svg><span>Features</span></a>
+      <a href="#map" role="tab" data-tab="map"><svg><use href="#i-map"/></svg><span>3D Map</span></a>
+      <a href="#detection" role="tab" data-tab="detection"><svg><use href="#i-scan"/></svg><span>Detection</span></a>
+      <a href="#terminal" role="tab" data-tab="terminal" hidden><svg><use href="#i-terminal"/></svg><span>Terminal</span></a>
     </nav>
     <div id="connection" class="connection" data-state="connecting">
       <span class="dot"></span><span class="label">connecting</span>
     </div>
   </header>
 
-  <main id="features" class="grid" aria-live="polite"></main>
+  <main id="features" class="page" aria-live="polite">
+    <div class="page-head">
+      <div>
+        <h1>Features</h1>
+        <p id="summary" class="page-sub">loading…</p>
+      </div>
+      <div class="toolbar">
+        <div class="segmented" role="group" aria-label="Filter features">
+          <button type="button" data-filter="all" aria-pressed="true">All <span class="count" data-count="all"></span></button>
+          <button type="button" data-filter="running" aria-pressed="false">Running <span class="count" data-count="running"></span></button>
+          <button type="button" data-filter="stopped" aria-pressed="false">Stopped <span class="count" data-count="stopped"></span></button>
+          <button type="button" data-filter="issues" aria-pressed="false">Issues <span class="count" data-count="issues"></span></button>
+        </div>
+        <label class="search">
+          <svg><use href="#i-search"/></svg>
+          <input type="search" id="feature-search" placeholder="Search features" spellcheck="false"
+            aria-label="Search features">
+        </label>
+      </div>
+    </div>
+
+    <section class="overview" aria-label="Overview">
+      <div class="tile"><span class="tile-label">Running</span><span class="tile-value" id="ov-running">–</span><span class="tile-meter"><span id="ov-running-bar"></span></span></div>
+      <div class="tile" id="ov-issues-tile"><span class="tile-label">Issues</span><span class="tile-value" id="ov-issues">–</span><span class="tile-note" id="ov-issues-note">&nbsp;</span></div>
+      <div class="tile"><span class="tile-label">CPU, all features</span><span class="tile-value" id="ov-cpu">–</span><span class="tile-note">sum over cores</span></div>
+      <div class="tile"><span class="tile-label">Memory, all features</span><span class="tile-value" id="ov-mem">–</span><span class="tile-note" id="ov-mem-note">&nbsp;</span></div>
+    </section>
+
+    <div class="feature-table">
+      <div class="ft-head" aria-hidden="true">
+        <span></span>
+        <span>Feature</span>
+        <span>Status</span>
+        <span class="num">Uptime</span>
+        <span class="num">CPU</span>
+        <span class="num">Memory</span>
+        <span class="num">Restarts</span>
+        <span></span>
+      </div>
+      <div id="feature-grid" class="ft-body"></div>
+      <p class="grid-empty" hidden>No feature matches the filter.</p>
+    </div>
+  </main>
 
   <section id="view-map" class="map-view" hidden>
     <div class="map-canvas"></div>
@@ -173,50 +238,114 @@
     </div>
   </section>
 
-  <template id="card-template">
-    <article class="card">
-      <header class="card-head">
-        <div class="title">
-          <h2 class="name"></h2>
-          <p class="description"></p>
+  <section id="view-terminal" class="term-view" hidden>
+    <aside class="term-sidebar">
+      <div class="term-side-head">
+        <h2>Sessions</h2>
+        <span class="term-count"></span>
+      </div>
+      <ul class="term-sessions" aria-label="Open shells"></ul>
+      <form class="term-new">
+        <label for="term-target">New shell in</label>
+        <div class="term-new-row">
+          <select id="term-target" class="term-target"></select>
+          <button type="submit" class="btn primary icon-btn" title="Open shell"><svg><use href="#i-plus"/></svg><span>Open</span></button>
         </div>
-        <span class="pill" data-tone="idle">–</span>
+        <p class="term-message" aria-live="polite"></p>
+      </form>
+      <p class="term-note">Shells keep running when you leave this tab and can be reopened from any
+        browser. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> copies,
+        <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> pastes.</p>
+    </aside>
+    <div class="term-main">
+      <header class="term-toolbar">
+        <span class="term-status-dot"></span>
+        <span class="term-title">No shell</span>
+        <span class="term-state"></span>
+        <div class="term-actions">
+          <button type="button" class="btn ghost icon-btn term-copy" title="Copy selection"><svg><use href="#i-copy"/></svg><span>Copy</span></button>
+          <button type="button" class="btn ghost icon-btn danger term-close" title="End this shell"><svg><use href="#i-x"/></svg><span>End shell</span></button>
+        </div>
       </header>
-
-      <dl class="metrics">
-        <div><dt class="m-uptime-label">Uptime</dt><dd class="m-uptime">–</dd></div>
-        <div><dt>CPU</dt><dd class="m-cpu">–</dd></div>
-        <div><dt>Memory</dt><dd class="m-mem">–</dd></div>
-        <div><dt>Restarts</dt><dd class="m-restarts">–</dd></div>
-      </dl>
-
-      <div class="hints"></div>
-
-      <section class="options" hidden>
-        <div class="options-head">
-          <h3>Options</h3>
-          <button type="button" class="link reset" hidden>Reset</button>
+      <div class="term-screens"></div>
+      <div class="term-keys" aria-label="Extra keys">
+        <button type="button" data-key="esc">Esc</button>
+        <button type="button" data-key="tab">Tab</button>
+        <button type="button" data-key="ctrl" aria-pressed="false">Ctrl</button>
+        <button type="button" data-key="ctrl-c">^C</button>
+        <button type="button" data-key="ctrl-d">^D</button>
+        <button type="button" data-key="up">↑</button>
+        <button type="button" data-key="down">↓</button>
+        <button type="button" data-key="left">←</button>
+        <button type="button" data-key="right">→</button>
+        <button type="button" data-key="pipe">|</button>
+        <button type="button" data-key="tilde">~</button>
+      </div>
+      <div class="term-empty" hidden>
+        <div class="map-overlay-card">
+          <strong></strong>
+          <p></p>
         </div>
-        <div class="option-list"></div>
-      </section>
+      </div>
+    </div>
+  </section>
 
-      <div class="error" hidden>
-        <strong>Last action failed</strong>
-        <pre></pre>
+  <template id="card-template">
+    <article class="feature" data-expanded="false">
+      <div class="ft-row">
+        <button type="button" class="ft-toggle" aria-expanded="false" aria-label="Show options and logs">
+          <svg class="chev"><use href="#i-chevron"/></svg>
+        </button>
+        <div class="ft-name">
+          <span class="status-dot"></span>
+          <div class="title">
+            <h2 class="name"></h2>
+            <p class="description"></p>
+          </div>
+          <span class="flags">
+            <span class="flag flag-edited" title="Options edited, not applied yet">edited</span>
+            <span class="flag flag-hint" title="Needs attention, open for details">!</span>
+          </span>
+        </div>
+        <div class="ft-status"><span class="pill" data-tone="idle">–</span><span class="status-since"></span></div>
+        <dl class="metrics">
+          <div><dt class="m-uptime-label">Uptime</dt><dd class="m-uptime">–</dd></div>
+          <div><dt>CPU</dt><dd class="m-cpu">–</dd></div>
+          <div><dt>Memory</dt><dd class="m-mem">–</dd></div>
+          <div><dt>Restarts</dt><dd class="m-restarts">–</dd></div>
+        </dl>
+        <div class="actions">
+          <button type="button" class="btn sm primary" data-action="apply" hidden><svg><use href="#i-check"/></svg>Apply</button>
+          <button type="button" class="btn sm" data-action="start"><svg><use href="#i-play"/></svg>Start</button>
+          <button type="button" class="btn sm icon" data-action="restart" title="Restart" aria-label="Restart"><svg><use href="#i-restart"/></svg></button>
+          <button type="button" class="btn sm icon danger" data-action="stop" title="Stop" aria-label="Stop"><svg><use href="#i-stop"/></svg></button>
+          <a class="btn sm icon map-link" href="#map" hidden title="3D Map" aria-label="3D Map"><svg><use href="#i-map"/></svg></a>
+          <a class="btn sm icon shell-link" href="#terminal" hidden title="Shell in this container" aria-label="Shell in this container"><svg><use href="#i-terminal"/></svg></a>
+        </div>
       </div>
 
-      <footer class="actions">
-        <button type="button" class="btn primary" data-action="start">Start</button>
-        <button type="button" class="btn primary" data-action="apply" hidden>Apply &amp; restart</button>
-        <button type="button" class="btn" data-action="restart">Restart</button>
-        <button type="button" class="btn danger" data-action="stop">Stop</button>
-        <a class="btn map-link" href="#map" hidden>3D Map</a>
-      </footer>
-
-      <details class="logs">
-        <summary>Logs <span class="log-state"></span></summary>
-        <pre class="log-view" tabindex="0"></pre>
-      </details>
+      <div class="ft-detail">
+        <div class="ft-detail-main">
+          <p class="detail-desc"></p>
+          <div class="hints"></div>
+          <div class="error" hidden>
+            <strong>Last action failed</strong>
+            <pre></pre>
+          </div>
+          <section class="options" hidden>
+            <div class="options-head">
+              <h3>Options</h3>
+              <button type="button" class="link reset" hidden>Reset</button>
+            </div>
+            <div class="option-list"></div>
+          </section>
+          <p class="no-options">This feature has no options.</p>
+        </div>
+        <details class="logs">
+          <summary>Logs <span class="log-state"></span></summary>
+          <pre class="log-view" tabindex="0"></pre>
+        </details>
+      </div>
     </article>
   </template>
 
