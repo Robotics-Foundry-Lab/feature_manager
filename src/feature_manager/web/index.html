@@ -25,6 +25,7 @@
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V5.5a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"/></symbol>
+    <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9M6.6 6.8a8 8 0 1 0 10.8 0"/></symbol>
     <symbol id="i-logo" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4M9 12h.01M15 12h.01M9 16h6M2 12v3M22 12v3"/></symbol>
   </svg>
 
@@ -38,14 +39,27 @@
     </a>
     <nav class="tabs" role="tablist">
       <a href="#features" role="tab" data-tab="features"><svg><use href="#i-grid"/></svg><span>Features</span></a>
-      <a href="#map" role="tab" data-tab="map"><svg><use href="#i-map"/></svg><span>3D Map</span></a>
-      <a href="#detection" role="tab" data-tab="detection"><svg><use href="#i-scan"/></svg><span>Detection</span></a>
+      <a href="#map" role="tab" data-tab="map" hidden><svg><use href="#i-map"/></svg><span>3D Map</span></a>
+      <a href="#detection" role="tab" data-tab="detection" hidden><svg><use href="#i-scan"/></svg><span>Detection</span></a>
       <a href="#terminal" role="tab" data-tab="terminal" hidden><svg><use href="#i-terminal"/></svg><span>Terminal</span></a>
     </nav>
     <div id="connection" class="connection" data-state="connecting">
       <span class="dot"></span><span class="label">connecting</span>
     </div>
+    <button type="button" id="power-button" class="power-button" aria-label="Switch off the Jetson"
+      title="Switch off the Jetson" hidden><svg><use href="#i-power"/></svg></button>
   </header>
+
+  <dialog id="power-dialog" class="power-dialog" aria-labelledby="power-title" aria-describedby="power-text">
+    <span class="power-icon"><svg><use href="#i-power"/></svg></span>
+    <h2 id="power-title"></h2>
+    <p id="power-text" aria-live="polite"></p>
+    <p id="power-error" class="power-error" role="alert" hidden></p>
+    <div class="power-actions">
+      <button type="button" class="btn" id="power-cancel" autofocus>Cancel</button>
+      <button type="button" class="btn power-confirm" id="power-confirm">Switch off</button>
+    </div>
+  </dialog>
 
   <main id="features" class="page" aria-live="polite">
     <div class="page-head">

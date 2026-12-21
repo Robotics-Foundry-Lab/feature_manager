@@ -205,7 +205,7 @@ function buildCard(feature) {
   card.logs = logs;
   card.buttons = Object.fromEntries(
     [...node.querySelectorAll('[data-action]')].map((b) => [b.dataset.action, b]));
-  $(node, '.map-link').hidden = feature.id !== (state.viewerConfig.feature || 'navigation');
+  card.mapLink = $(node, '.map-link');
   card.shellLink = $(node, '.shell-link');
   card.shellLink.addEventListener('click', () => { terminalTarget = feature.id; });
   state.cards[feature.id] = card;
@@ -283,6 +283,7 @@ function updateCard(feature) {
   b.restart.hidden = !running;
   b.apply.hidden = !(running && dirty.size);
   card.shellLink.hidden = !(state.terminal && st.running);
+  card.mapLink.hidden = !(feature.id === mapFeature() && tabAvailable('map'));
   for (const btn of Object.values(b)) btn.disabled = busy || st.state === 'unknown';
 
   // Reconnect an open log view when the container (re)started
@@ -371,6 +372,33 @@ function setupToolbar() {
   });
 }
 
+// ---------------------------------------------------------------- tabs of features
+
+// The 3D Map and Detection tabs show only while their feature's container runs. They stay
+// during a restart or an option change, so the tab does not vanish for a few seconds.
+function mapFeature() { return state.viewerConfig.feature || 'navigation'; }
+
+function featureUp(id) {
+  const st = state.status[id] || {};
+  return Boolean(st.running || st.pending || st.state === 'restarting');
+}
+
+function tabAvailable(tab) {
+  if (tab === 'map') return featureUp(mapFeature());
+  if (tab === 'detection') return featureUp(DETECTION_FEATURE);
+  if (tab === 'terminal') return state.terminal;
+  return true;
+}
+
+function updateTabs() {
+  for (const link of document.querySelectorAll('.tabs [data-tab]')) {
+    link.hidden = !tabAvailable(link.dataset.tab);
+  }
+  // The feature of the open tab stopped: back to the overview
+  const tab = document.body.dataset.tab;
+  if (tab && !tabAvailable(tab)) window.location.hash = '#features';
+}
+
 function applySnapshot(snapshot) {
   state.status = snapshot.features || {};
   if (snapshot.timestamp) state.clockOffset = snapshot.timestamp - Date.now() / 1000;
@@ -379,6 +407,7 @@ function applySnapshot(snapshot) {
   if (viewer && viewer.running) viewer.updateOverlay();
   if (detection) detection.update();
   if (terminal) terminal.statusChanged();
+  updateTabs();
 }
 
 // ---------------------------------------------------------------- actions
@@ -474,12 +503,71 @@ function closeLogs(feature) {
   state.cards[feature.id].logState.textContent = '';
 }
 
+// ---------------------------------------------------------------- power off
+
+let powerPhase = 'idle';   // idle | ask | sending | stopping (accepted) | gone (connection lost)
+
+function setPowerPhase(phase, error = '') {
+  powerPhase = phase;
+  const el = (id) => document.getElementById(id);
+  const asking = phase === 'ask' || phase === 'sending';
+  el('power-title').textContent = asking ? 'Switch off the Jetson?' : 'Switching off…';
+  el('power-text').textContent = {
+    stopping: 'The Jetson is shutting down.',
+    gone: 'Connection lost. Wait until the Jetson\'s power LED is off before you cut the power.',
+  }[phase] || 'The robot stops and all features shut down. To use it again, you have to switch '
+    + 'it on at the robot.';
+  el('power-error').textContent = error;
+  el('power-error').hidden = !error;
+  el('power-confirm').hidden = !asking;
+  el('power-confirm').disabled = phase === 'sending';
+  el('power-confirm').textContent = phase === 'sending' ? 'Switching off…' : 'Switch off';
+  el('power-cancel').disabled = phase === 'sending';
+  el('power-cancel').textContent = asking ? 'Cancel' : 'Close';
+}
+
+async function powerOff() {
+  if (powerPhase !== 'ask') return;
+  setPowerPhase('sending');
+  try {
+    const res = await fetch('api/power/off', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    if (!res.ok) {
+      throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+    }
+    setPowerPhase('stopping');
+  } catch (err) {
+    setPowerPhase('ask', String(err.message || err));
+  }
+}
+
+function setupPower() {
+  const dialog = document.getElementById('power-dialog');
+  document.getElementById('power-button').addEventListener('click', () => {
+    if (powerPhase === 'idle' || powerPhase === 'ask') setPowerPhase('ask');
+    if (!dialog.open) dialog.showModal();
+  });
+  document.getElementById('power-cancel').addEventListener('click', () => dialog.close());
+  document.getElementById('power-confirm').addEventListener('click', powerOff);
+  // Escape / the back gesture must not hide a request that is on its way
+  dialog.addEventListener('cancel', (ev) => { if (powerPhase === 'sending') ev.preventDefault(); });
+}
+
+function powerConnectionChanged(mode) {
+  if (mode === 'offline' && powerPhase === 'stopping') setPowerPhase('gone');
+  if (mode === 'online' && powerPhase === 'gone') {   // the Jetson was switched on again
+    powerPhase = 'idle';
+    document.getElementById('power-dialog').close();
+  }
+}
+
 // ---------------------------------------------------------------- startup
 
 function setConnection(mode) {
   const el = document.getElementById('connection');
   el.dataset.state = mode;
   $(el, '.label').textContent = { online: 'live', offline: 'offline – retrying', connecting: 'connecting' }[mode];
+  powerConnectionChanged(mode);
 }
 
 function connectEvents() {
@@ -535,12 +623,18 @@ async function routeTerminal(tab) {
 async function route() {
   const hashTab = window.location.hash.slice(1);
   let tab = TABS.includes(hashTab) ? hashTab : 'features';
-  if (tab === 'terminal' && !state.terminal) tab = 'features';
+  if (!tabAvailable(tab)) {
+    // e.g. a bookmarked #map while Navigation is off
+    tab = 'features';
+    if (window.location.hash !== '#features') {
+      window.history.replaceState(null, '', '#features');
+    }
+  }
   document.body.dataset.tab = tab;
   document.getElementById('features').hidden = tab !== 'features';
   const mapView = document.getElementById('view-map');
   mapView.hidden = tab !== 'map';
-  for (const link of document.querySelectorAll('[data-tab]')) {
+  for (const link of document.querySelectorAll('.tabs [data-tab]')) {
     link.setAttribute('aria-selected', String(link.dataset.tab === tab));
   }
   // Browsers keep at most 6 connections per host and every open log view holds one: pause
@@ -603,7 +697,7 @@ async function init() {
     state.viewerConfig = data.viewer || {};
     state.navigation = data.navigation;
     state.terminal = Boolean(data.terminal);
-    document.querySelector('[data-tab="terminal"]').hidden = !state.terminal;
+    document.getElementById('power-button').hidden = !data.power;
     const grid = document.getElementById('feature-grid');
     grid.replaceChildren(...data.features.map(buildCard));
     applySnapshot(data.status);
@@ -621,4 +715,5 @@ async function init() {
 document.getElementById('host').textContent = window.location.hostname || 'localhost';
 trackTopbarHeight();
 setupToolbar();
+setupPower();
 init();

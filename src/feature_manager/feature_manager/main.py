@@ -10,6 +10,7 @@ import uvicorn
 
 from .config import load_config
 from .controller import FeatureController
+from .power import HostPower
 from .terminal import TerminalManager
 from .trajectory import TrajectoryStore
 from .web import create_app
@@ -94,7 +95,8 @@ def main(argv=None):
 
     LOG.info('Web UI on http://%s:%d', args.host, args.port)
     try:
-        uvicorn.run(create_app(controller, args.web_dir, nav, trajectories, detection, terminals),
+        uvicorn.run(create_app(controller, args.web_dir, nav, trajectories, detection, terminals,
+                               HostPower()),
                     host=args.host, port=args.port, log_level='warning')
     finally:
         if terminals:

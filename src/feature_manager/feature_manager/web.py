@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from .controller import FeatureController
 from .nav_goal import ACTIVE
+from .power import HostPower
 from .terminal import TerminalManager
 from .trajectory import clean_name, Route, TrajectoryStore
 
@@ -94,7 +95,7 @@ class Trajectory(BaseModel):
 
 def create_app(controller: FeatureController, web_dir: Path, nav=None,
                trajectories: TrajectoryStore = None, detection=None,
-               terminals: TerminalManager = None) -> FastAPI:
+               terminals: TerminalManager = None, power: HostPower = None) -> FastAPI:
     """`nav` / `detection` are the NavGoalClient / DetectionView of the ROS node.
 
     Both are None when running without ROS. `terminals` is None when the shell is turned off.
@@ -115,6 +116,7 @@ def create_app(controller: FeatureController, web_dir: Path, nav=None,
             'viewer': controller.config.viewer,
             'navigation': nav.snapshot() if nav else None,
             'terminal': terminals is not None,
+            'power': power is not None and power.available,
         }
 
     @app.get('/api/status')
@@ -222,6 +224,25 @@ def create_app(controller: FeatureController, web_dir: Path, nav=None,
             # Old obstacles go now; once more after the respawned SLAM published its first map
             nav.clear_costmaps()
             threading.Timer(5.0, nav.clear_costmaps).start()
+        return {'ok': True}
+
+    @app.post('/api/power/off', status_code=202)
+    def power_off(request: Request):
+        # Browsers send JSON cross-site only after a CORS preflight, which this server never
+        # allows: without this check any web page could switch off the robot
+        if request.headers.get('content-type', '').split(';')[0].strip() != 'application/json':
+            raise HTTPException(415, 'Content-Type must be application/json')
+        if power is None or not power.available:
+            raise HTTPException(503, 'The feature manager cannot switch off the Jetson.')
+        if nav and nav.snapshot()['status'] in ACTIVE:
+            try:
+                nav.cancel()
+            except RuntimeError as exc:
+                LOG.warning('Could not cancel the navigation goal before power off: %s', exc)
+        try:
+            power.off()
+        except RuntimeError as exc:
+            raise HTTPException(500, str(exc))
         return {'ok': True}
 
     def detection_or_503():

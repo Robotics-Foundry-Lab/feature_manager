@@ -43,6 +43,12 @@ stops and restarts them, with selectable options, from a web UI and over ROS top
   gets this shell, and with the docker socket that means root on the robot.** Only run it on a
   trusted network, or turn it off with `--no-terminal` in `entrypoint.sh`.
 
+* **Switch off:** the power button at the top right shuts down the Jetson after a confirmation
+  (`POST /api/power/off`). Like the Jetson shell it uses a short-lived privileged helper container,
+  which asks the host's systemd to power off, see
+  [`power.py`](src/feature_manager/feature_manager/power.py). A running navigation goal is canceled
+  first. Switching on again is only possible at the robot.
+
 Start it with `cd .devcontainer && docker compose up -d --build`. The container rebuilds the package on
 every start and reads the config and web UI from the source tree, so edits only need
 `docker restart feature_manager`.
