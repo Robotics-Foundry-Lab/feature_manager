@@ -1232,3 +1232,41 @@ a.btn { text-decoration: none; }
   .tabs a { flex: 1; justify-content: center; padding: 10px 6px; gap: 6px; font-size: 13px; }
   .tabs a svg { display: none; }
 }
+
+/* ------------------------------------------------------------------ 3D scans */
+
+.scans-panel { width: 340px; }
+.scans-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
+.scans-h { font-size: 12px; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 2px 0 -4px; }
+.scans-item { grid-template-columns: 56px minmax(0, 1fr); }
+.scans-item[data-active="true"] { outline: 1px solid var(--accent); }
+.scans-item .maps-actions { grid-column: 2; }
+.scans-thumb { width: 56px; height: 56px; grid-row: span 1; object-fit: cover; image-rendering: auto;
+  background: linear-gradient(135deg, var(--surface-3), var(--surface)); }
+.scans-rec-state { font-size: 12.5px; color: var(--muted); }
+.scans-rec-state[data-tone="active"] { color: var(--ok); font-weight: 600; }
+.scans-recordings { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.scans-rec { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--surface-2); }
+.scans-rec-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.scans-rec-head strong { font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
+.scans-rec-facts { color: var(--muted); font-size: 12px; }
+.scans-badge { padding: 0 6px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--warn-bg); color: var(--warn); }
+.scans-badge[data-state="recording"] { background: var(--bad-bg); color: var(--bad); }
+.scans-help { font-size: 12.5px; color: var(--muted); }
+.scans-help summary { cursor: pointer; color: var(--text); font-weight: 600; }
+.scans-help p { margin: 8px 0 4px; }
+.scans-help code { display: block; padding: 6px 8px; border-radius: 6px; background: var(--surface-2);
+  font: 11.5px var(--mono); color: var(--text); word-break: break-all; user-select: all; }
+.scans-dock { max-width: min(720px, calc(100% - 376px)); }
+.scans-bar .goal-status { flex-basis: 100%; font-size: 12.5px; }
+.scans-canvas[data-mode="fly"] canvas { cursor: grab; }
+.scans-progress { position: absolute; top: 12px; left: 12px; width: min(380px, calc(100% - 380px)); padding: 10px 12px;
+  border-radius: var(--radius); border: 1px solid var(--border); background: var(--panel-bg); backdrop-filter: blur(10px);
+  box-shadow: var(--shadow); font-size: 12.5px; display: flex; flex-direction: column; gap: 6px; }
+.scans-progress[hidden] { display: none; }
+.scans-progress-bar { height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
+.scans-progress-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+@media (max-width: 640px) {
+  .scans-dock { max-width: calc(100% - 24px); }
+  .scans-progress { width: calc(100% - 24px); }
+}

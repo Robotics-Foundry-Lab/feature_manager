@@ -11,6 +11,7 @@ import uvicorn
 from .config import load_config
 from .controller import FeatureController
 from .maps import MapStore
+from .reconstruction import ReconstructionStore
 from .power import HostPower
 from .terminal import TerminalManager
 from .trajectory import TrajectoryStore
@@ -95,6 +96,14 @@ def main(argv=None):
                     lambda argv: controller.exec(viewer.get('feature', 'navigation'), argv))
     LOG.info('Maps in %s', maps.folder)
 
+    rec = config.reconstruction
+    reconstruction = ReconstructionStore(
+        config.workspace_root / rec.get('recordings_folder', 'env_reconstruction/recordings'),
+        config.workspace_root / rec.get('models_folder', 'env_reconstruction/models'),
+        config.workspace_root / rec.get('pipeline_folder', 'env_reconstruction/host'))
+    LOG.info('3D scans: recordings in %s, models in %s', reconstruction.recordings,
+             reconstruction.models)
+
     trajectories = TrajectoryStore(
         args.trajectories_file or args.state_file.parent / 'trajectories.json')
     LOG.info('Trajectories in %s', trajectories.path)
@@ -104,7 +113,7 @@ def main(argv=None):
     LOG.info('Web UI on http://%s:%d', args.host, args.port)
     try:
         uvicorn.run(create_app(controller, args.web_dir, nav, trajectories, detection, terminals,
-                               HostPower(), maps, map_sensors),
+                               HostPower(), maps, map_sensors, reconstruction),
                     host=args.host, port=args.port, log_level='warning')
     finally:
         if terminals:

@@ -15,6 +15,7 @@ const state = {
   viewerConfig: {},      // `viewer` section of features.yml
   navigation: null,      // goal state from the feature manager, null without ROS
   terminal: false,       // the server offers shells (Terminal tab)
+  reconstruction: false, // the server has the 3D scan folders (3D Scans tab)
   filter: 'all',         // feature filter: all | running | stopped | issues
   search: '',
 };
@@ -22,9 +23,10 @@ const state = {
 let viewer = null;       // MapViewer, loaded on first visit of the 3D tab
 let detection = null;    // DetectionView, loaded on first visit of the Detection tab
 let terminal = null;     // TerminalView, loaded on first visit of the Terminal tab
+let scans = null;        // ScansView, loaded on first visit of the 3D Scans tab
 let terminalTarget = null; // feature to open a shell in, from a card's Shell button
 const DETECTION_FEATURE = 'object_detection';
-const TABS = ['features', 'map', 'detection', 'terminal'];
+const TABS = ['features', 'map', 'scans', 'detection', 'terminal'];
 
 const $ = (root, sel) => root.querySelector(sel);
 
@@ -387,6 +389,7 @@ function tabAvailable(tab) {
   if (tab === 'map') return featureUp(mapFeature());
   if (tab === 'detection') return featureUp(DETECTION_FEATURE);
   if (tab === 'terminal') return state.terminal;
+  if (tab === 'scans') return state.reconstruction;
   return true;
 }
 
@@ -604,6 +607,29 @@ async function routeDetection(tab) {
   if (window.location.hash === '#detection') detection.start();
 }
 
+async function routeScans(tab) {
+  const view = document.getElementById('view-scans');
+  view.hidden = tab !== 'scans';
+  if (tab !== 'scans') {
+    if (scans) scans.stop();
+    return;
+  }
+  try {
+    if (!scans) {
+      const { ScansView } = await import('./scans/scans.js');
+      scans = new ScansView(view);
+    }
+    if (window.location.hash === '#scans') scans.start();
+  } catch (err) {
+    console.error(err);
+    const overlay = $(view, '.scans-overlay');
+    overlay.hidden = false;
+    $(overlay, 'strong').textContent = 'The 3D view could not start';
+    $(overlay, 'p').textContent = String(err.message || err);
+    $(overlay, '.webgl-help').hidden = err.code !== 'webgl';
+  }
+}
+
 async function routeTerminal(tab) {
   const view = document.getElementById('view-terminal');
   view.hidden = tab !== 'terminal';
@@ -646,6 +672,7 @@ async function route() {
     else if (!state.logs[f.id]) openLogs(f);
   }
   routeDetection(tab).catch((err) => console.error(err));
+  routeScans(tab);
   routeTerminal(tab).catch((err) => {
     console.error(err);
     const empty = $(document.getElementById('view-terminal'), '.term-empty');
@@ -697,6 +724,7 @@ async function init() {
     state.viewerConfig = data.viewer || {};
     state.navigation = data.navigation;
     state.terminal = Boolean(data.terminal);
+    state.reconstruction = Boolean(data.reconstruction);
     document.getElementById('power-button').hidden = !data.power;
     const grid = document.getElementById('feature-grid');
     grid.replaceChildren(...data.features.map(buildCard));

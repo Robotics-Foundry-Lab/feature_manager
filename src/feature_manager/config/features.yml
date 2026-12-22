@@ -32,6 +32,13 @@ viewer:
   slam_maps_folder: /workspace/maps
   slam_base_frame: base_footprint
 
+# "3D Scans" tab: recordings of Environment Reconstruction and the 3D models made from them, in
+# folders of that feature (relative to workspace_root)
+reconstruction:
+  recordings_folder: env_reconstruction/recordings
+  models_folder: env_reconstruction/models
+  pipeline_folder: env_reconstruction/host
+
 features:
   motor_control:
     display_name: Motor Control
@@ -106,6 +113,27 @@ features:
         description: >
           slam_toolbox builds the 2D map from /scan, and Nav2 plans paths and drives to goals.
           Required by Frontier Exploration. Turn it off to use the container for perception only.
+      COLOR_PROFILE:
+        label: Camera color resolution
+        type: choice
+        default: 640x480x15
+        description: RealSense color stream (width x height x fps).
+        choices:
+          640x480x15: 640x480 at 15 fps - enough for navigation, NVBLOX and detection.
+          1280x720x15: >
+            1280x720 at 15 fps - for 3D scans with Environment Reconstruction, which get much
+            sharper. Costs some CPU on the Jetson.
+
+  env_reconstruction:
+    display_name: Environment Reconstruction
+    description: >
+      Records a 3D scan of the surroundings while it runs: compressed camera color and depth
+      images plus TF (several MB/s). A PC with an NVIDIA GPU turns the recording into a
+      photorealistic 3D model (Gaussian splatting), which the 3D Scans tab shows. For sharp
+      models set the camera color resolution of Navigation to 1280x720 and drive slowly.
+    folder: env_reconstruction
+    container: env_reconstruction
+    requires: [navigation]
 
   frontier_exploration:
     display_name: Frontier Exploration

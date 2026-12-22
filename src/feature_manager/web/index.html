@@ -8,13 +8,22 @@
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="vendor/xterm.css">
   <link rel="stylesheet" href="style.css">
-  <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
+  <!-- The 3D Scans tab (scans/, Spark) needs three.js r180; everything else stays on r160 -->
+  <script type="importmap">{
+    "imports": { "three": "./vendor/three.module.min.js" },
+    "scopes": {
+      "./scans/": { "three": "./vendor/three-r180/three.module.min.js", "three/addons/": "./vendor/three-r180/addons/" },
+      "./vendor/spark/": { "three": "./vendor/three-r180/three.module.min.js", "three/addons/": "./vendor/three-r180/addons/" },
+      "./vendor/three-r180/": { "three": "./vendor/three-r180/three.module.min.js", "three/addons/": "./vendor/three-r180/addons/" }
+    }
+  }</script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" hidden>
     <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
     <symbol id="i-map" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/></symbol>
     <symbol id="i-scan" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3"/><rect x="7.5" y="7.5" width="9" height="9" rx="1"/></symbol>
+    <symbol id="i-cube" viewBox="0 0 24 24"><circle cx="7" cy="8" r="2.5"/><circle cx="16.5" cy="7" r="3.5"/><circle cx="9" cy="16.5" r="3.5"/><circle cx="17.5" cy="16" r="2"/></symbol>
     <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z"/></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></symbol>
@@ -40,6 +49,7 @@
     <nav class="tabs" role="tablist">
       <a href="#features" role="tab" data-tab="features"><svg><use href="#i-grid"/></svg><span>Features</span></a>
       <a href="#map" role="tab" data-tab="map" hidden><svg><use href="#i-map"/></svg><span>3D Map</span></a>
+      <a href="#scans" role="tab" data-tab="scans" hidden><svg><use href="#i-cube"/></svg><span>3D Scans</span></a>
       <a href="#detection" role="tab" data-tab="detection" hidden><svg><use href="#i-scan"/></svg><span>Detection</span></a>
       <a href="#terminal" role="tab" data-tab="terminal" hidden><svg><use href="#i-terminal"/></svg><span>Terminal</span></a>
     </nav>
@@ -228,6 +238,64 @@
           <button type="button" class="btn goal-discard" hidden>Cancel</button>
           <button type="button" class="btn danger goal-stop" hidden>Stop</button>
         </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-scans" class="map-view scans-view" hidden>
+    <div class="map-canvas scans-canvas"></div>
+    <div class="map-overlay scans-overlay" hidden>
+      <div class="map-overlay-card">
+        <strong></strong>
+        <p></p>
+        <div class="webgl-help" hidden>
+          <p>The 3D view is drawn by your browser's graphics hardware: turn on hardware
+            acceleration in the browser settings, or open the page in a normal browser instead of
+            a remote desktop.</p>
+        </div>
+      </div>
+    </div>
+    <div class="scans-progress" hidden><span></span><div class="scans-progress-bar"><i></i></div></div>
+    <aside class="map-panel scans-panel" data-open="true">
+      <header class="map-panel-head">
+        <h2>3D Scans</h2>
+        <span class="scans-title"></span>
+        <button type="button" class="link panel-toggle">Hide</button>
+      </header>
+      <div class="map-panel-body">
+        <div class="map-settings">
+          <label class="range">Cut above <output class="scans-cut-value"></output>
+            <input type="range" class="scans-cut" aria-label="Hide the model above this height">
+          </label>
+          <label class="check"><input type="checkbox" class="scans-show-path"> Show camera path</label>
+        </div>
+        <p class="maps-message scans-message" aria-live="polite"></p>
+        <h3 class="scans-h">Models</h3>
+        <ul class="maps-list scans-models"></ul>
+        <h3 class="scans-h">Recordings</h3>
+        <p class="scans-rec-state"></p>
+        <ul class="scans-recordings"></ul>
+        <details class="scans-help">
+          <summary>Build a model on a PC</summary>
+          <p>Needs Linux (or Windows with WSL 2), Docker and an NVIDIA GPU with the NVIDIA
+            Container Toolkit. Once, in a terminal on the PC:</p>
+          <code data-template="curl -L http://{robot}/api/reconstruction/pipeline.tar.gz | tar xz &amp;&amp; cd env_reconstruction_host &amp;&amp; ./envrec.sh setup"></code>
+          <p>Then for a recording (<em>Copy build command</em> above):</p>
+          <code data-template="./envrec.sh build --robot {robot} --recording RECORDING_ID"></code>
+          <p>It downloads the recording, computes the camera poses, trains the splats on the GPU
+            (about 30 min) and uploads the model here.</p>
+        </details>
+      </div>
+    </aside>
+    <div class="map-dock scans-dock">
+      <div class="goal-bar scans-bar">
+        <div class="segmented scans-mode" role="group" aria-label="Camera">
+          <button type="button" data-mode="orbit" aria-pressed="true">Orbit</button>
+          <button type="button" data-mode="fly" aria-pressed="false">Fly</button>
+        </div>
+        <button type="button" class="btn scans-tour" aria-pressed="false">Fly camera path</button>
+        <button type="button" class="btn scans-reset">Reset view</button>
+        <p class="goal-status scans-hint"></p>
       </div>
     </div>
   </section>

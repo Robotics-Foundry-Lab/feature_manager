@@ -10,12 +10,13 @@ import time
 from typing import List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .controller import FeatureController
 from .maps import MapStore
+from .reconstruction import MAX_META, MAX_UPLOAD, ReconstructionStore
 from .nav_goal import ACTIVE
 from .power import HostPower
 from .terminal import TerminalManager
@@ -112,7 +113,8 @@ class Trajectory(BaseModel):
 def create_app(controller: FeatureController, web_dir: Path, nav=None,
                trajectories: TrajectoryStore = None, detection=None,
                terminals: TerminalManager = None, power: HostPower = None,
-               maps: MapStore = None, map_sensors=None) -> FastAPI:
+               maps: MapStore = None, map_sensors=None,
+               reconstruction: ReconstructionStore = None) -> FastAPI:
     """`nav` / `detection` are the NavGoalClient / DetectionView of the ROS node.
 
     Both are None when running without ROS. `terminals` is None when the shell is turned off.
@@ -134,6 +136,7 @@ def create_app(controller: FeatureController, web_dir: Path, nav=None,
             'navigation': nav.snapshot() if nav else None,
             'terminal': terminals is not None,
             'power': power is not None and power.available,
+            'reconstruction': reconstruction is not None,
         }
 
     @app.get('/api/status')
@@ -349,6 +352,107 @@ def create_app(controller: FeatureController, web_dir: Path, nav=None,
         if not found:
             raise HTTPException(404, f'No map named {name!r}')
         return {'ok': True}
+
+    # ---------------------------------------------------------------- 3D scans
+
+    def reconstruction_or_503():
+        if reconstruction is None:
+            raise HTTPException(503, 'No reconstruction folders configured.')
+        return reconstruction
+
+    def recording_now() -> bool:
+        feature = controller.config.reconstruction.get('feature', 'env_reconstruction')
+        return bool((controller.snapshot()['features'].get(feature) or {}).get('running'))
+
+    @app.get('/api/reconstruction')
+    def reconstruction_state():
+        store = reconstruction_or_503()
+        running = recording_now()
+        return {'recordings': store.list_recordings(running), 'models': store.list_models(),
+                'recording': running, 'disk_free': store.disk_free()}
+
+    @app.get('/api/reconstruction/recordings/{rec_id}/files/{rel:path}')
+    def recording_file(rec_id: str, rel: str):
+        try:
+            path = reconstruction_or_503().recording_file(rec_id, rel)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return FileResponse(path, media_type='application/octet-stream')
+
+    @app.delete('/api/reconstruction/recordings/{rec_id}')
+    def delete_recording(rec_id: str):
+        store = reconstruction_or_503()
+        try:
+            newest = store.list_recordings(recording_now())
+            if newest and newest[0]['id'] == rec_id and newest[0]['state'] == 'recording':
+                raise HTTPException(409, 'This recording is still running: stop Environment '
+                                         'Reconstruction first.')
+            store.delete_recording(rec_id)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {'ok': True}
+
+    @app.get('/api/reconstruction/models/{name}/{file}')
+    def model_file(name: str, file: str):
+        try:
+            path = reconstruction_or_503().model_file(name, file)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        media = {'.json': 'application/json', '.jpg': 'image/jpeg'}.get(path.suffix,
+                                                                        'application/octet-stream')
+        return FileResponse(path, media_type=media, headers={'Cache-Control': 'no-cache'})
+
+    @app.put('/api/reconstruction/models/{name}/{file}', status_code=201)
+    async def upload_model_file(name: str, file: str, request: Request):
+        """Raw body upload from the host pipeline (curl -T works as well)."""
+        store = reconstruction_or_503()
+        try:
+            part = store.upload_target(name, file)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        limit = MAX_META if file == 'meta.json' else MAX_UPLOAD
+        size = 0
+        try:
+            with open(part, 'wb') as fh:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > limit:
+                        raise HTTPException(413, f'{file} is larger than {limit // 1024 ** 2} MB')
+                    await asyncio.to_thread(fh.write, chunk)
+            await asyncio.to_thread(store.finish_upload, part, size)
+        except ValueError as exc:
+            raise HTTPException(400, f'{file} is no valid JSON: {exc}')
+        finally:
+            part.unlink(missing_ok=True)
+            try:
+                part.parent.rmdir()  # only if empty: a failed first upload leaves no model behind
+            except OSError:
+                pass
+        return {'ok': True, 'size': size}
+
+    @app.delete('/api/reconstruction/models/{name}')
+    def delete_model(name: str):
+        try:
+            reconstruction_or_503().delete_model(name)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {'ok': True}
+
+    @app.post('/api/reconstruction/models/{name}/rename')
+    def rename_model(name: str, spec: MapSave):
+        try:
+            reconstruction_or_503().rename_model(name, spec.name)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except FileExistsError as exc:
+            raise HTTPException(409, str(exc))
+        return {'ok': True}
+
+    @app.get('/api/reconstruction/pipeline.tar.gz')
+    def pipeline_tarball():
+        data = reconstruction_or_503().pipeline_tarball()
+        return Response(data, media_type='application/gzip', headers={
+            'Content-Disposition': 'attachment; filename="env_reconstruction_host.tar.gz"'})
 
     def detection_or_503():
         if detection is None:

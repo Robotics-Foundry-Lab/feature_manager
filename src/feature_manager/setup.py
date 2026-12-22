@@ -5,6 +5,19 @@ from setuptools import find_packages, setup
 
 package_name = 'feature_manager'
 
+
+def web_files():
+    """Every file below web/ except the top level (listed above), folder by folder."""
+    out = []
+    for root, _dirs, files in sorted(os.walk('web')):
+        if root == 'web':
+            continue
+        paths = [os.path.join(root, f) for f in sorted(files)]
+        if paths:
+            out.append((os.path.join('share', package_name, root), paths))
+    return out
+
+
 setup(
     name=package_name,
     version='0.1.0',
@@ -15,11 +28,7 @@ setup(
         ('share/' + package_name, ['package.xml']),
         ('share/' + package_name + '/config', glob('config/*.yml')),
         ('share/' + package_name + '/web', [f for f in glob('web/*') if os.path.isfile(f)]),
-        ('share/' + package_name + '/web/vendor', glob('web/vendor/*')),
-        ('share/' + package_name + '/web/viewer', glob('web/viewer/*')),
-        ('share/' + package_name + '/web/models', glob('web/models/*')),
-        ('share/' + package_name + '/web/fonts', glob('web/fonts/*')),
-    ],
+    ] + web_files(),
     install_requires=['setuptools', 'PyYAML', 'docker', 'fastapi', 'uvicorn'],
     zip_safe=True,
     maintainer='ros',

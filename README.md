@@ -54,6 +54,15 @@ stops and restarts them, with selectable options, from a web UI and over ROS top
   (`.posegraph`, `.data`) plus a map_server image (`.png`, `.yaml`), see
   [`maps.py`](src/feature_manager/feature_manager/maps.py). Loading stops a running goal; goals
   and trajectories are in the coordinates of the map that is loaded.
+* **3D Scans:** recordings of *Environment Reconstruction* and the photorealistic 3D models
+  (Gaussian splats) a PC with an NVIDIA GPU builds from them, see
+  [`env_reconstruction/README.md`](../env_reconstruction/README.md). The tab lists both, shows a
+  model with [Spark](https://sparkjs.dev) (orbit, fly with W A S D, replay the camera path, cut
+  above a height) and gives the command that builds a recording on the PC. The PC talks to
+  `/api/reconstruction` ([`reconstruction.py`](src/feature_manager/feature_manager/reconstruction.py)):
+  it downloads the recording and the pipeline itself (`pipeline.tar.gz`) and uploads the model.
+  The tab uses three.js r180 (Spark needs it), scoped to `web/scans/` in the import map; the 3D Map
+  stays on r160.
 * **Switch off:** the power button at the top right shuts down the Jetson after a confirmation
   (`POST /api/power/off`). Like the Jetson shell it uses a short-lived privileged helper container,
   which asks the host's systemd to power off, see
