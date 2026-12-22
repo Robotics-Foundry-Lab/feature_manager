@@ -43,6 +43,17 @@ stops and restarts them, with selectable options, from a web UI and over ROS top
   gets this shell, and with the docker socket that means root on the robot.** Only run it on a
   trusted network, or turn it off with `--no-terminal` in `entrypoint.sh`.
 
+* **Maps:** in the 3D Map tab, *Maps* saves the current 2D map of slam_toolbox under a name and
+  loads a stored one later. Loading finds the robot on the stored map by matching the current lidar
+  scan against the whole map ([`localize.py`](src/feature_manager/feature_manager/localize.py),
+  about 1 s), then hands the map and that pose to slam_toolbox, which keeps mapping from there.
+  If the match is not clear (a second place fits almost as well, or the robot is outside the
+  map), nothing is loaded: the map's picture opens with the best guess, and you confirm it or
+  place the robot by pressing where it stands and dragging towards where it faces. *Move robot*
+  does the same after a load. Maps are stored in `navigation/maps/` as slam_toolbox pose graph
+  (`.posegraph`, `.data`) plus a map_server image (`.png`, `.yaml`), see
+  [`maps.py`](src/feature_manager/feature_manager/maps.py). Loading stops a running goal; goals
+  and trajectories are in the coordinates of the map that is loaded.
 * **Switch off:** the power button at the top right shuts down the Jetson after a confirmation
   (`POST /api/power/off`). Like the Jetson shell it uses a short-lived privileged helper container,
   which asks the host's systemd to power off, see

@@ -223,6 +223,7 @@ export class TrajectoryTool {
 
   open() {
     if (this.viewer.goal) this.viewer.goal.setMode('idle');
+    if (this.viewer.maps) this.viewer.maps.close();
     this.editing = true;
     // On a phone the planner covers the lower part of the map; from above, the rest is all floor
     if (window.matchMedia(PHONE).matches) {

@@ -10,6 +10,7 @@ import uvicorn
 
 from .config import load_config
 from .controller import FeatureController
+from .maps import MapStore
 from .power import HostPower
 from .terminal import TerminalManager
 from .trajectory import TrajectoryStore
@@ -86,6 +87,13 @@ def main(argv=None):
     ros = None if args.no_ros else _start_ros(controller)
     nav = ros[1].nav if ros else None
     detection = ros[1].detection if ros else None
+    map_sensors = ros[1].map_sensors if ros else None
+
+    viewer = config.viewer
+    maps = MapStore(config.workspace_root / viewer.get('maps_folder', 'navigation/maps'),
+                    viewer.get('slam_maps_folder', '/workspace/maps'),
+                    lambda argv: controller.exec(viewer.get('feature', 'navigation'), argv))
+    LOG.info('Maps in %s', maps.folder)
 
     trajectories = TrajectoryStore(
         args.trajectories_file or args.state_file.parent / 'trajectories.json')
@@ -96,7 +104,7 @@ def main(argv=None):
     LOG.info('Web UI on http://%s:%d', args.host, args.port)
     try:
         uvicorn.run(create_app(controller, args.web_dir, nav, trajectories, detection, terminals,
-                               HostPower()),
+                               HostPower(), maps, map_sensors),
                     host=args.host, port=args.port, log_level='warning')
     finally:
         if terminals:

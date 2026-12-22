@@ -8,6 +8,7 @@ import { OrbitControls } from '../vendor/OrbitControls.js';
 import { STLLoader } from '../vendor/STLLoader.js';
 import { FoxgloveClient } from './foxglove.js';
 import { GoalTool } from './goal.js';
+import { MapsPanel } from './maps.js';
 import { TrajectoryTool } from './trajectory.js';
 import { toFloat32 } from './ros2msg.js';
 
@@ -588,6 +589,11 @@ export class MapViewer {
       this.trajectory = new TrajectoryTool(this);
     } catch (err) {
       console.error('Trajectories unavailable:', err);
+    }
+    try {
+      this.maps = new MapsPanel(this);
+    } catch (err) {
+      console.error('Stored maps unavailable:', err);
     }
     this.client = new FoxgloveClient(this.bridgeUrl());
     this.client.addEventListener('state', () => this.updateOverlay());

@@ -105,7 +105,7 @@ export class GoalTool {
     const $ = (sel) => viewer.root.querySelector(sel);
     this.el = {
       bar: $('.goal-bar'), status: $('.goal-status'), start: $('.goal-start'),
-      send: $('.goal-send'), discard: $('.goal-discard'), stop: $('.goal-stop'), trajectory: $('.traj-open'),
+      send: $('.goal-send'), discard: $('.goal-discard'), stop: $('.goal-stop'), trajectory: $('.traj-open'), maps: $('.maps-open'),
       reset: $('.map-reset'), resetButton: $('.reset-map'), resetInfo: $('.reset-map-info'),
     };
     this.canvas = viewer.renderer.domElement;
@@ -145,6 +145,7 @@ export class GoalTool {
 
   setMode(mode) {
     if (mode !== 'idle' && this.viewer.trajectory) this.viewer.trajectory.close();
+    if (mode !== 'idle' && this.viewer.maps) this.viewer.maps.close();
     if (mode === 'idle' || mode === 'pick') this.draft = null;
     if (this.drag) this.releaseDrag();
     this.mode = mode;
@@ -310,6 +311,7 @@ export class GoalTool {
     const picking = this.mode !== 'idle';
     start.hidden = picking;
     if (this.el.trajectory) this.el.trajectory.hidden = picking;
+    if (this.el.maps) this.el.maps.hidden = picking;
     start.disabled = !nav.ready;
     send.hidden = !picking;
     send.disabled = !this.draft || this.mode === 'drag' || this.busy || !nav.ready;

@@ -297,6 +297,21 @@ class FeatureController:
         LOG.info('%s: ended %r: %s', feature.id, pattern, text or 'no process')
         return len(text.splitlines()) if code == 0 else 0
 
+    def exec(self, feature_id: str, argv: List[str], user: str = 'root') -> str:
+        """Run a command in the feature's container: its output, RuntimeError on failure."""
+        feature = self.config.find(feature_id)
+        if feature is None:
+            raise KeyError(f'Unknown feature: {feature_id}')
+        container = self._container(feature)
+        if container is None or container.status != 'running':
+            raise RuntimeError(f'{feature.display_name} is not running')
+        code, output = container.exec_run(argv, user=user)
+        text = output.decode('utf-8', errors='replace')
+        if code != 0:
+            tail = ' '.join(text.strip().splitlines()[-3:])[-400:]
+            raise RuntimeError(f'{argv[-1][:60]}… failed with exit code {code}: {tail}')
+        return text
+
     # ------------------------------------------------------------------ logs
 
     def logs(self, feature_id: str, tail: int = 200) -> List[str]:

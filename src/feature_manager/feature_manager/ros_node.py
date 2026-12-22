@@ -7,6 +7,7 @@ from std_msgs.msg import String
 
 from .controller import FeatureController
 from .detection import DetectionView
+from .map_sensors import MapSensors
 from .nav_goal import NavGoalClient
 
 
@@ -46,6 +47,9 @@ class FeatureManagerNode(Node):
         self.nav = NavGoalClient(self)
         # Live image and NanoOWL query of the "Detection" tab
         self.detection = DetectionView(self)
+        # Current map and lidar scan for saving and loading maps
+        self.map_sensors = MapSensors(
+            self, controller.config.viewer.get('slam_base_frame', 'base_footprint'))
 
     def publish_status(self):
         snapshot = self.controller.snapshot()

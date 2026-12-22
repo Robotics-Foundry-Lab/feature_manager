@@ -7,14 +7,15 @@ import logging
 from pathlib import Path
 import threading
 import time
-from typing import List
+from typing import List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .controller import FeatureController
+from .maps import MapStore
 from .nav_goal import ACTIVE
 from .power import HostPower
 from .terminal import TerminalManager
@@ -70,6 +71,21 @@ class TerminalSize(BaseModel):
 TERMINAL_INPUT_MAX = 64 * 1024
 
 
+class MapSave(BaseModel):
+    name: str
+    overwrite: bool = False
+
+
+class Pose2D(BaseModel):
+    x: float
+    y: float
+    yaw: float
+
+
+class MapLoad(BaseModel):
+    pose: Optional[Pose2D] = None  # None: find the robot with the lidar
+
+
 class Goal(BaseModel):
     x: float
     y: float
@@ -95,7 +111,8 @@ class Trajectory(BaseModel):
 
 def create_app(controller: FeatureController, web_dir: Path, nav=None,
                trajectories: TrajectoryStore = None, detection=None,
-               terminals: TerminalManager = None, power: HostPower = None) -> FastAPI:
+               terminals: TerminalManager = None, power: HostPower = None,
+               maps: MapStore = None, map_sensors=None) -> FastAPI:
     """`nav` / `detection` are the NavGoalClient / DetectionView of the ROS node.
 
     Both are None when running without ROS. `terminals` is None when the shell is turned off.
@@ -243,6 +260,94 @@ def create_app(controller: FeatureController, web_dir: Path, nav=None,
             power.off()
         except RuntimeError as exc:
             raise HTTPException(500, str(exc))
+        return {'ok': True}
+
+    # ------------------------------------------------------------------ stored maps
+
+    def maps_or_503():
+        if maps is None:
+            raise HTTPException(503, 'No map folder configured.')
+        return maps
+
+    def slam_or_409():
+        if map_sensors is None:
+            raise HTTPException(503, 'The feature manager runs without ROS.')
+        feature = controller.config.viewer.get('feature', 'navigation')
+        status = controller.snapshot()['features'].get(feature) or {}
+        if not status.get('running') or \
+                (status.get('active_options') or {}).get('USE_NAVIGATION') is False:
+            raise HTTPException(409, 'Start Navigation with Lidar SLAM + Nav2 first.')
+
+    @app.get('/api/maps')
+    def list_maps():
+        store = maps_or_503()
+        return {'maps': store.list(), 'loaded': store.loaded}
+
+    @app.get('/api/maps/{name}/image')
+    def map_image(name: str):
+        try:
+            path = maps_or_503().preview(name)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return FileResponse(path, media_type='image/png', headers={'Cache-Control': 'no-cache'})
+
+    @app.post('/api/maps', status_code=201)
+    def save_map(spec: MapSave):
+        store = maps_or_503()
+        slam_or_409()
+        try:
+            if not spec.overwrite and store.exists(spec.name):
+                raise HTTPException(409, f'A map named {spec.name.strip()!r} exists already.')
+            return store.save(spec.name, map_sensors.occupancy())
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc))
+
+    @app.post('/api/maps/{name}/load')
+    def load_map(name: str, spec: MapLoad):
+        """Load a map and put the robot on it.
+
+        Without a pose the robot is found with the lidar. If it cannot be found for sure, nothing
+        is loaded and the answer has loaded=false and the best guess, to be confirmed with a pose.
+        """
+        store = maps_or_503()
+        slam_or_409()
+        if nav and nav.snapshot()['status'] in ACTIVE:
+            try:
+                nav.cancel()   # never drive on a map that is being replaced
+            except RuntimeError:
+                pass
+        pose = spec.pose.dict() if spec.pose else None
+        try:
+            if pose is None:
+                match = store.locate(name, map_sensors.scan)
+                if not match.ok or match.ambiguous:
+                    return {'loaded': False, 'name': name, 'match': match.to_dict()}
+                pose = {'x': match.x, 'y': match.y, 'yaw': match.yaw}
+                result = store.load(name, pose, match)
+            else:
+                result = store.load(name, pose)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc).strip("'"))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc))
+        if nav:
+            # Obstacles of the old map go now, once more after slam_toolbox published the new one
+            nav.clear_costmaps()
+            threading.Timer(5.0, nav.clear_costmaps).start()
+        return {'loaded': True, **result}
+
+    @app.delete('/api/maps/{name}')
+    def delete_map(name: str):
+        try:
+            found = maps_or_503().delete(name)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        if not found:
+            raise HTTPException(404, f'No map named {name!r}')
         return {'ok': True}
 
     def detection_or_503():

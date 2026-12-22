@@ -25,6 +25,12 @@ viewer:
   # "Reset 2D map" ends this process in the feature's container; its launch file respawns it with
   # an empty map (slam_toolbox in Humble has no reset service)
   slam_process: async_slam_toolbox_node
+  # Stored maps (Maps in the 3D Map tab): slam_toolbox pose graphs plus a picture of the 2D map.
+  # The same folder as seen from the feature manager (relative to workspace_root) and from the
+  # Navigation container, where slam_toolbox writes and reads them
+  maps_folder: navigation/maps
+  slam_maps_folder: /workspace/maps
+  slam_base_frame: base_footprint
 
 features:
   motor_control:
