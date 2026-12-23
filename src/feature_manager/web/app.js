@@ -15,6 +15,8 @@ const state = {
   viewerConfig: {},      // `viewer` section of features.yml
   navigation: null,      // goal state from the feature manager, null without ROS
   terminal: false,       // the server offers shells (Terminal tab)
+  cameraTilt: null,      // status of the camera_tilt node, null before its first message
+  tiltError: '',         // why the last press of its button was refused
   reconstruction: false, // the server has the 3D scan folders (3D Scans tab)
   filter: 'all',         // feature filter: all | running | stopped | issues
   search: '',
@@ -26,6 +28,7 @@ let terminal = null;     // TerminalView, loaded on first visit of the Terminal 
 let scans = null;        // ScansView, loaded on first visit of the 3D Scans tab
 let terminalTarget = null; // feature to open a shell in, from a card's Shell button
 const DETECTION_FEATURE = 'object_detection';
+const TILT_FEATURE = 'transformations'; // its card has the camera tilt with the IMU button
 const TABS = ['features', 'map', 'scans', 'detection', 'terminal'];
 
 const $ = (root, sel) => root.querySelector(sel);
@@ -175,7 +178,10 @@ function buildCard(feature) {
 
   $(node, '.description').title = feature.description;
   $(node, '.detail-desc').textContent = feature.description;
-  $(node, '.no-options').hidden = feature.options.length > 0;
+  const hasTilt = feature.id === TILT_FEATURE;
+  $(node, '.no-options').hidden = feature.options.length > 0 || hasTilt;
+  $(node, '.tilt').hidden = !hasTilt;
+  $(node, '.tilt-measure').addEventListener('click', measureTilt);
 
   // The logs stream while the row is open
   const logs = $(node, '.logs');
@@ -212,6 +218,48 @@ function buildCard(feature) {
   card.shellLink.addEventListener('click', () => { terminalTarget = feature.id; });
   state.cards[feature.id] = card;
   return node;
+}
+
+function updateTilt() {
+  const card = state.cards[TILT_FEATURE];
+  if (!card) return;
+  const running = Boolean((state.status[TILT_FEATURE] || {}).running);
+  const cameraOn = Boolean((state.status[mapFeature()] || {}).running);
+  const tilt = running ? state.cameraTilt : null;
+  const measuring = Boolean(tilt) && tilt.state === 'measuring';
+  const button = $(card.node, '.tilt-measure');
+  button.disabled = !running || !cameraOn || measuring;
+  button.textContent = measuring ? 'Measuring…' : 'Set from camera IMU';
+  $(card.node, '.tilt-value').textContent = tilt
+    ? `${Math.abs(tilt.tilt_deg).toFixed(1)}° ${tilt.tilt_deg < 0 ? 'down' : 'up'}` : '–';
+
+  let text;
+  let bad = false;
+  if (!running) text = 'Robot Model is not running.';
+  else if (state.tiltError) { text = state.tiltError; bad = true; }
+  else if (!tilt) text = 'No answer from the camera tilt node yet.';
+  else if (measuring) text = 'Keep the robot still.';
+  else if (tilt.state === 'failed') { text = `Not changed: ${tilt.message}`; bad = true; }
+  else if (tilt.source === 'imu') {
+    const time = new Date(tilt.measured_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    text = `Measured with the camera IMU at ${time}.`;
+  } else text = 'Default value. It is measured once the camera runs and the robot stands still.';
+  if (running && !cameraOn) text += ' The button needs Navigation, which runs the camera.';
+  else if (running && !measuring && !bad) text += ' Measure only while the robot stands still on level ground.';
+  const note = $(card.node, '.tilt-note');
+  note.textContent = text;
+  note.dataset.tone = bad ? 'bad' : '';
+}
+
+async function measureTilt() {
+  state.tiltError = '';
+  try {
+    const res = await fetch('api/camera_tilt/measure', { method: 'POST' });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+  } catch (err) {
+    state.tiltError = String(err.message || err);
+  }
+  updateTilt();
 }
 
 function hintsFor(feature, options) {
@@ -406,6 +454,7 @@ function applySnapshot(snapshot) {
   state.status = snapshot.features || {};
   if (snapshot.timestamp) state.clockOffset = snapshot.timestamp - Date.now() / 1000;
   for (const f of state.features) updateCard(f);
+  updateTilt();
   updateSummary();
   if (viewer && viewer.running) viewer.updateOverlay();
   if (detection) detection.update();
@@ -583,6 +632,11 @@ function connectEvents() {
     state.navigation = JSON.parse(ev.data);
     if (viewer) viewer.setNavigation(state.navigation);
   });
+  source.addEventListener('camera_tilt', (ev) => {
+    state.cameraTilt = JSON.parse(ev.data);
+    state.tiltError = '';
+    updateTilt();
+  });
   source.onopen = () => setConnection('online');
   source.onerror = () => setConnection('offline');
 }
@@ -723,6 +777,7 @@ async function init() {
     state.byId = Object.fromEntries(data.features.map((f) => [f.id, f]));
     state.viewerConfig = data.viewer || {};
     state.navigation = data.navigation;
+    state.cameraTilt = data.camera_tilt;
     state.terminal = Boolean(data.terminal);
     state.reconstruction = Boolean(data.reconstruction);
     document.getElementById('power-button').hidden = !data.power;

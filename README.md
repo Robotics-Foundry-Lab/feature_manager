@@ -66,6 +66,12 @@ stops and restarts them, with selectable options, from a web UI and over ROS top
   it downloads the recording and the pipeline itself (`pipeline.tar.gz`) and uploads the model.
   The tab uses three.js r180 (Spark needs it), scoped to `web/scans/` in the import map; the 3D Map
   stays on r160.
+* **Camera tilt:** the *Robot Model (TF)* card shows the camera angle in use; *Set from camera IMU*
+  measures it again while the robot stands still on level ground. The `camera_tilt` node of the
+  transformations container does the work (it also measures once after its start, as soon as
+  Navigation runs the camera); see
+  [`camera_tilt.py`](../transformations/src/roberta/roberta/camera_tilt.py). Without the web UI:
+  `ros2 topic pub --once /camera_tilt/measure std_msgs/msg/Empty`, result on `/camera_tilt/status`.
 * **Switch off:** the power button at the top right shuts down the Jetson after a confirmation
   (`POST /api/power/off`). Like the Jetson shell it uses a short-lived privileged helper container,
   which asks the host's systemd to power off, see

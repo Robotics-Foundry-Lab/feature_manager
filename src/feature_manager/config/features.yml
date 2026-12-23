@@ -67,7 +67,9 @@ features:
 
   transformations:
     display_name: Robot Model (TF)
-    description: Publishes the URDF and the static transforms between the robot's sensors.
+    description: >
+      Publishes the URDF and the static transforms between the robot's sensors. The camera tilt is
+      measured with the camera's IMU after the start and with the button below.
     folder: transformations
     container: transformations
     autostart: true

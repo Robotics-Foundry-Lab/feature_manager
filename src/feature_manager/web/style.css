@@ -586,6 +586,10 @@ kbd {
   border: 1px solid var(--border);
   border-radius: 8px;
 }
+.tilt { padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; }
+.tilt-value { margin-left: 8px; font-variant-numeric: tabular-nums; }
+.tilt-note { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
+.tilt-note[data-tone="bad"] { color: var(--bad); }
 .options-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 0 2px; }
 .options-head h3 { font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
 .option-list { display: flex; flex-direction: column; }

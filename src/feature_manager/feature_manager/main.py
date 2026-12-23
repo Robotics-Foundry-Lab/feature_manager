@@ -89,6 +89,7 @@ def main(argv=None):
     nav = ros[1].nav if ros else None
     detection = ros[1].detection if ros else None
     map_sensors = ros[1].map_sensors if ros else None
+    camera_tilt = ros[1].camera_tilt if ros else None
 
     viewer = config.viewer
     maps = MapStore(config.workspace_root / viewer.get('maps_folder', 'navigation/maps'),
@@ -113,7 +114,7 @@ def main(argv=None):
     LOG.info('Web UI on http://%s:%d', args.host, args.port)
     try:
         uvicorn.run(create_app(controller, args.web_dir, nav, trajectories, detection, terminals,
-                               HostPower(), maps, map_sensors, reconstruction),
+                               HostPower(), maps, map_sensors, reconstruction, camera_tilt),
                     host=args.host, port=args.port, log_level='warning')
     finally:
         if terminals:

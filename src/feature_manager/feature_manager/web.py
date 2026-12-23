@@ -114,10 +114,10 @@ def create_app(controller: FeatureController, web_dir: Path, nav=None,
                trajectories: TrajectoryStore = None, detection=None,
                terminals: TerminalManager = None, power: HostPower = None,
                maps: MapStore = None, map_sensors=None,
-               reconstruction: ReconstructionStore = None) -> FastAPI:
-    """`nav` / `detection` are the NavGoalClient / DetectionView of the ROS node.
+               reconstruction: ReconstructionStore = None, camera_tilt=None) -> FastAPI:
+    """`nav` / `detection` / `camera_tilt` are the clients of the ROS node.
 
-    Both are None when running without ROS. `terminals` is None when the shell is turned off.
+    They are None when running without ROS. `terminals` is None when the shell is turned off.
     """
     app = FastAPI(title='Feature Manager', docs_url='/api/docs', redoc_url=None)
 
@@ -137,6 +137,7 @@ def create_app(controller: FeatureController, web_dir: Path, nav=None,
             'terminal': terminals is not None,
             'power': power is not None and power.available,
             'reconstruction': reconstruction is not None,
+            'camera_tilt': camera_tilt.snapshot() if camera_tilt else None,
         }
 
     @app.get('/api/status')
@@ -244,6 +245,17 @@ def create_app(controller: FeatureController, web_dir: Path, nav=None,
             # Old obstacles go now; once more after the respawned SLAM published its first map
             nav.clear_costmaps()
             threading.Timer(5.0, nav.clear_costmaps).start()
+        return {'ok': True}
+
+    @app.post('/api/camera_tilt/measure', status_code=202)
+    def camera_tilt_measure():
+        """Set the camera angle of the robot model from the camera IMU; the result is an event."""
+        if camera_tilt is None:
+            raise HTTPException(503, 'The feature manager runs without ROS.')
+        try:
+            camera_tilt.measure()
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc))
         return {'ok': True}
 
     @app.post('/api/power/off', status_code=202)
@@ -503,12 +515,15 @@ def create_app(controller: FeatureController, web_dir: Path, nav=None,
     async def events(request: Request):
         async def stream():
             yield 'retry: 3000\n\n'
-            last_version, last_nav, last_sent = None, None, 0.0
+            last_version, last_nav, last_tilt, last_sent = None, None, None, 0.0
             while not await request.is_disconnected():
                 now = time.monotonic()
                 if nav and nav.version != last_nav:
                     last_nav, last_sent = nav.version, now
                     yield _sse(nav.snapshot(), 'navigation')
+                if camera_tilt and camera_tilt.version != last_tilt:
+                    last_tilt, last_sent = camera_tilt.version, now
+                    yield _sse(camera_tilt.snapshot(), 'camera_tilt')
                 if controller.version != last_version:
                     last_version, last_sent = controller.version, now
                     yield _sse(controller.snapshot(), 'status')
