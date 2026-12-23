@@ -1263,6 +1263,17 @@ a.btn { text-decoration: none; }
 .scans-canvas[data-measure="true"] canvas { cursor: crosshair; }
 .scans-speed { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
 .scans-speed input { width: 90px; margin: 0; accent-color: var(--accent); }
+.scans-bar { position: relative; padding-right: 56px; }
+.scans-dock-toggle { position: absolute; top: 10px; right: 12px; font-size: 12.5px; }
+.scans-dock[data-open="false"] { right: auto; }
+.scans-dock[data-open="false"] .scans-bar { padding: 8px 12px; }
+.scans-dock[data-open="false"] .scans-bar > :not(.scans-dock-toggle) { display: none; }
+.scans-dock[data-open="false"] .scans-dock-toggle { position: static; font-weight: 600; }
+.scans-timeline { flex-basis: 100%; display: flex; align-items: center; gap: 10px; }
+.scans-timeline[hidden] { display: none; }
+.scans-timeline input { flex: 1; min-width: 0; margin: 0; accent-color: var(--accent); }
+.scans-timeline output { min-width: 92px; text-align: right; font-size: 12.5px; color: var(--text); font-variant-numeric: tabular-nums; }
+.scans-play { min-width: 104px; }
 .scans-speed output { min-width: 58px; color: var(--text); font-variant-numeric: tabular-nums; }
 .scans-view:not([data-kind="points"]) .scans-points-only { display: none; }
 .scans-info { font-size: 12.5px; color: var(--muted); margin: -4px 0 0; }

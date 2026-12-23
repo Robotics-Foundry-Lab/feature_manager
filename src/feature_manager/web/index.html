@@ -271,7 +271,6 @@
             <div class="segmented scans-color" role="group" aria-label="Colour of the points">
               <button type="button" data-color="photo" title="Colours from the camera images">Photo</button>
               <button type="button" data-color="height" title="Colour by height above the floor">Height</button>
-              <button type="button" data-color="plain" title="One colour: shows the shape alone">Plain</button>
             </div>
           </div>
           <label class="range scans-points-only">Dot size <output class="scans-size-value"></output>
@@ -312,19 +311,24 @@
     </aside>
     <div class="map-dock scans-dock">
       <div class="goal-bar scans-bar">
+        <button type="button" class="link scans-dock-toggle" aria-expanded="true" title="Hide the controls">Hide</button>
         <div class="segmented scans-mode" role="group" aria-label="Camera">
           <button type="button" data-mode="orbit" aria-pressed="true">Orbit</button>
           <button type="button" data-mode="fly" aria-pressed="false">Fly</button>
         </div>
         <button type="button" class="btn scans-top">Top view</button>
         <button type="button" class="btn scans-measure" aria-pressed="false" title="Click two points to measure their distance">Measure</button>
-        <button type="button" class="btn scans-tour" aria-pressed="false">Fly camera path</button>
-        <label class="scans-speed" title="Speed of the camera path replay; the mouse wheel changes it during the replay">
-          <input type="range" class="scans-tour-speed" aria-label="Replay speed">
-          <output class="scans-tour-speed-value"></output>
-        </label>
         <button type="button" class="btn scans-reset">Reset view</button>
         <button type="button" class="btn scans-shot" title="Save the view as PNG">Screenshot</button>
+        <label class="scans-speed" title="Speed in Fly mode (W A S D, Shift 4×) and of the camera path replay. The mouse wheel changes it while flying or replaying.">Speed
+          <input type="range" class="scans-speed-input" aria-label="Speed for flying and replaying">
+          <output class="scans-speed-value"></output>
+        </label>
+        <div class="scans-timeline" hidden>
+          <button type="button" class="btn scans-play" aria-pressed="false" title="Replay the robot's camera path">▶ Play path</button>
+          <input type="range" class="scans-time" aria-label="Position on the camera path">
+          <output class="scans-time-value"></output>
+        </div>
         <p class="goal-status scans-hint"></p>
       </div>
     </div>

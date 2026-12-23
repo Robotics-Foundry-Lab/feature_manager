@@ -1,5 +1,5 @@
 // Point clouds for the 3D Scans tab: reads the binary PLY of the PC pipeline (NVBLOX dots) and
-// draws it as round dots of a size in metres, coloured by photo, height or plain, with Eye-Dome
+// draws it as round dots of a size in metres, coloured by photo or height, with Eye-Dome
 // Lighting: a screen pass that darkens each pixel by how much its neighbours are in front of it,
 // so surfaces and edges read without normals. Also picks the point under the mouse.
 
@@ -103,14 +103,14 @@ export function shuffle({ positions, colors, count }) {
   }
 }
 
-export const COLOR_MODES = { photo: 0, height: 1, plain: 2 };
+export const COLOR_MODES = { photo: 0, height: 1 };
 
 const POINT_VERTEX = /* glsl */ `
   attribute vec3 rgb;
   uniform float uSize;     // dot diameter in m
   uniform float uScale;    // pixels per m at 1 m distance
   uniform float uMinPx;
-  uniform int uMode;       // 0 photo, 1 height, 2 plain
+  uniform int uMode;       // 0 photo, 1 height
   uniform vec2 uRamp;      // heights of the colour ramp
   uniform vec2 uClip;      // visible heights
   varying vec3 vColor;
@@ -136,9 +136,7 @@ const POINT_VERTEX = /* glsl */ `
     vec4 mv = viewMatrix * world;
     gl_Position = projectionMatrix * mv;
     gl_PointSize = clamp(uSize * uScale / max(-mv.z, 1e-3), uMinPx, 96.0);
-    if (uMode == 1) vColor = turbo((world.z - uRamp.x) / max(uRamp.y - uRamp.x, 1e-3));
-    else if (uMode == 2) vColor = vec3(0.86);
-    else vColor = rgb;
+    vColor = uMode == 1 ? turbo((world.z - uRamp.x) / max(uRamp.y - uRamp.x, 1e-3)) : rgb;
   }`;
 
 const POINT_FRAGMENT = /* glsl */ `

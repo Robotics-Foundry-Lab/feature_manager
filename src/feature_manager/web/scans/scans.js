@@ -12,14 +12,16 @@ import { EdlPass, PointCloud, parsePly, shuffle } from './points.js';
 
 const SETTINGS_KEY = 'feature-manager.scans';
 const POLL_MS = 5000;
-const TOUR_SPEEDS = [0.05, 2]; // m/s along the camera path: slider range (logarithmic)
+// m/s when flying (W A S D, Shift: 4x) and replaying the camera path: slider range, logarithmic
+const SPEEDS = [0.05, 5];
+const TIMELINE_STEPS = 1000;
 const LOOK_SPEED = 0.0035;  // rad per pixel
 const UP = new THREE.Vector3(0, 0, 1);
 const BACKGROUND = 0x0d1014;
 const MEASURE_COLOR = 0xffc94d;
 const CLICK_PX = 5;         // a press that moves less than this is a click, not a drag
 const DEFAULTS = {
-  mode: 'orbit', cut: null, below: null, path: true, color: 'photo', size: 1.5, shading: 1, detail: 1, tourSpeed: 0.35,
+  mode: 'orbit', cut: null, below: null, path: true, dock: true, color: 'photo', size: 1.5, shading: 1, detail: 1, speed: 0.5,
 };
 
 let sparkLib = null; // Spark, imported when the first splat model is shown
@@ -148,7 +150,7 @@ class FlyControls {
     this.onWheel = (e) => {
       if (!this.enabled) return;
       e.preventDefault();
-      this.speed = THREE.MathUtils.clamp(this.speed * (e.deltaY > 0 ? 0.85 : 1.18), 0.05, 20);
+      this.speed = THREE.MathUtils.clamp(this.speed * (e.deltaY > 0 ? 0.85 : 1.18), ...SPEEDS);
       this.onSpeed?.(this.speed);
     };
     window.addEventListener('keydown', this.onKeyDown);
@@ -225,7 +227,8 @@ export class ScansView {
       models: $('.scans-models'), recordings: $('.scans-recordings'), recState: $('.scans-rec-state'),
       message: $('.scans-message'), progress: $('.scans-progress'), progressText: $('.scans-progress span'),
       progressBar: $('.scans-progress i'), modes: this.root.querySelectorAll('.scans-mode button'),
-      tour: $('.scans-tour'), reset: $('.scans-reset'), hint: $('.scans-hint'), cut: $('.scans-cut'),
+      play: $('.scans-play'), timeline: $('.scans-timeline'), time: $('.scans-time'),
+      timeValue: $('.scans-time-value'), reset: $('.scans-reset'), hint: $('.scans-hint'), cut: $('.scans-cut'),
       cutValue: $('.scans-cut-value'), showPath: $('.scans-show-path'), help: $('.scans-help'),
       title: $('.scans-title'), below: $('.scans-below'), belowValue: $('.scans-below-value'),
       size: $('.scans-size'), sizeValue: $('.scans-size-value'), shading: $('.scans-shading'),
@@ -233,7 +236,8 @@ export class ScansView {
       colors: this.root.querySelectorAll('.scans-color button'), info: $('.scans-info'),
       top: $('.scans-top'), measure: $('.scans-measure'), shot: $('.scans-shot'),
       label: $('.scans-measure-label'), legend: $('.scans-legend'),
-      tourSpeed: $('.scans-tour-speed'), tourSpeedValue: $('.scans-tour-speed-value'),
+      speed: $('.scans-speed-input'), speedValue: $('.scans-speed-value'),
+      dock: $('.scans-dock'), dockToggle: $('.scans-dock-toggle'),
     };
 
     this.renderer = createRenderer();
@@ -268,25 +272,27 @@ export class ScansView {
     this.orbit.addEventListener('start', () => this.stopTour());
     this.fly = new FlyControls(this.camera, this.renderer.domElement);
     this.fly.onUserInput = () => this.stopTour();
-    this.fly.onSpeed = () => this.updateHint();
+    this.fly.onSpeed = (speed) => this.setSpeed(speed);
 
     for (const btn of this.el.modes) btn.addEventListener('click', () => this.setMode(btn.dataset.mode));
-    this.el.tour.addEventListener('click', () => (this.tour ? this.stopTour() : this.startTour()));
-    // Replay speed: slider 0..100 maps logarithmically onto TOUR_SPEEDS
-    Object.assign(this.el.tourSpeed, { min: 0, max: 100, step: 1, value: this.speedToSlider(this.settings.tourSpeed) });
-    this.el.tourSpeed.addEventListener('input', () => this.setTourSpeed(this.sliderToSpeed(Number(this.el.tourSpeed.value))));
-    this.el.tourSpeed.addEventListener('change', () => this.saveSettings());
-    this.setTourSpeed(this.settings.tourSpeed);
-    // During the replay the wheel sets its speed instead of zooming (which would stop it).
-    // Caught on the way down, before the controls on the canvas see it.
+    // Camera path replay: play / pause, and a timeline to move along the path by hand
+    this.tourS = 0; // position on the path in m, kept when the replay is left
+    this.el.play.addEventListener('click', () => (this.tour?.playing ? this.pauseTour() : this.playTour()));
+    Object.assign(this.el.time, { min: 0, max: TIMELINE_STEPS, step: 1, value: 0 });
+    this.el.time.addEventListener('input', () => this.seekTour(Number(this.el.time.value) / TIMELINE_STEPS * this.pathLength));
+    // One speed for flying and replaying: slider 0..100 maps logarithmically onto SPEEDS
+    if (this.settings.tourSpeed && !loadSettings().speed) this.settings.speed = this.settings.tourSpeed;
+    delete this.settings.tourSpeed;
+    Object.assign(this.el.speed, { min: 0, max: 100, step: 1 });
+    this.el.speed.addEventListener('input', () => this.setSpeed(this.sliderToSpeed(Number(this.el.speed.value))));
+    this.setSpeed(this.settings.speed);
+    // During the replay the wheel sets the speed instead of zooming (which would leave the
+    // replay). Caught on the way down, before the controls on the canvas see it.
     this.el.canvas.addEventListener('wheel', (e) => {
       if (!this.tour) return;
       e.preventDefault();
       e.stopPropagation();
-      this.setTourSpeed(this.settings.tourSpeed * (e.deltaY > 0 ? 0.85 : 1.18));
-      this.el.tourSpeed.value = this.speedToSlider(this.settings.tourSpeed);
-      clearTimeout(this.speedSave);
-      this.speedSave = setTimeout(() => this.saveSettings(), 500);
+      this.setSpeed(this.settings.speed * (e.deltaY > 0 ? 0.85 : 1.18));
     }, { capture: true, passive: false });
     this.el.reset.addEventListener('click', () => this.resetView());
     this.el.panelToggle.addEventListener('click', () => this.setPanelOpen(this.el.panel.dataset.open !== 'true'));
@@ -316,6 +322,13 @@ export class ScansView {
         this.applyLook();
       });
     }
+    if (!['photo', 'height'].includes(this.settings.color)) this.settings.color = 'photo';
+    this.el.dockToggle.addEventListener('click', () => {
+      this.settings.dock = !this.settings.dock;
+      this.saveSettings();
+      this.setDockOpen(this.settings.dock);
+    });
+    this.setDockOpen(this.settings.dock);
     this.el.top.addEventListener('click', () => this.topView());
     this.el.measure.addEventListener('click', () => (this.measure ? this.stopMeasure() : this.startMeasure()));
     this.el.shot.addEventListener('click', () => { this.wantShot = true; });
@@ -361,6 +374,14 @@ export class ScansView {
     this.root.dataset.kind = kind || '';
     this.el.measure.disabled = kind !== 'points';
     if (kind !== 'points') this.stopMeasure();
+  }
+
+  // The floating controls at the bottom fold into one small button
+  setDockOpen(open) {
+    this.el.dock.dataset.open = String(open);
+    this.el.dockToggle.setAttribute('aria-expanded', String(open));
+    this.el.dockToggle.textContent = open ? 'Hide' : 'Controls';
+    this.el.dockToggle.title = open ? 'Hide the controls' : 'Show the controls';
   }
 
   setPanelOpen(open) {
@@ -537,6 +558,9 @@ export class ScansView {
       this.pathLine = null;
     }
     this.model = null;
+    this.curve = null;
+    this.pathLength = 0;
+    this.updateTimeline();
     this.grid.visible = true;
     this.el.title.textContent = '';
     this.el.info.textContent = '';
@@ -638,11 +662,16 @@ export class ScansView {
   buildPath(meta) {
     const path = (meta.path || []).filter((p) => p.length >= 6);
     this.path = path.map((p) => ({ pos: new THREE.Vector3(p[0], p[1], p[2]), dir: new THREE.Vector3(p[3], p[4], p[5]).normalize() }));
+    this.tourS = 0;
     if (this.path.length < 2) {
       this.curve = null;
+      this.pathLength = 0;
+      this.updateTimeline();
       return;
     }
     this.curve = new THREE.CatmullRomCurve3(this.path.map((p) => p.pos), false, 'centripetal');
+    this.pathLength = this.curve.getLength();
+    this.updateTimeline();
     const geometry = new THREE.BufferGeometry().setFromPoints(this.curve.getSpacedPoints(Math.min(2000, this.path.length * 8)));
     this.pathLine = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: 0x4d8bf5, transparent: true, opacity: 0.8, depthTest: false }));
     this.pathLine.renderOrder = 10;
@@ -871,7 +900,7 @@ export class ScansView {
 
   updateHint() {
     this.el.hint.textContent = this.settings.mode === 'fly'
-      ? `Drag to look · W A S D to move · Q / E down / up · Shift faster · wheel: speed ${this.fly.speed.toFixed(2)} m/s`
+      ? `Drag to look · W A S D to move · Q / E down / up · Shift 4× faster · wheel or slider: speed ${this.settings.speed.toFixed(2)} m/s`
       : 'Drag to rotate · right-drag to pan · wheel to zoom · double-click a point to orbit around it';
     if (this.measure) this.updateMeasure();
   }
@@ -913,72 +942,114 @@ export class ScansView {
   }
 
   sliderToSpeed(v) {
-    const [lo, hi] = TOUR_SPEEDS;
+    const [lo, hi] = SPEEDS;
     return lo * (hi / lo) ** (v / 100);
   }
 
   speedToSlider(speed) {
-    const [lo, hi] = TOUR_SPEEDS;
+    const [lo, hi] = SPEEDS;
     return Math.round(100 * Math.log(speed / lo) / Math.log(hi / lo));
   }
 
-  setTourSpeed(speed) {
-    const [lo, hi] = TOUR_SPEEDS;
-    this.settings.tourSpeed = THREE.MathUtils.clamp(speed, lo, hi);
-    this.el.tourSpeedValue.textContent = `${this.settings.tourSpeed.toFixed(2)} m/s`;
-    if (this.tour) this.tourHint();
+  // The one speed of flying (W A S D) and of the replay, from the slider or the wheel
+  setSpeed(speed) {
+    this.settings.speed = THREE.MathUtils.clamp(speed, ...SPEEDS);
+    this.fly.speed = this.settings.speed;
+    this.el.speed.value = this.speedToSlider(this.settings.speed);
+    this.el.speedValue.textContent = `${this.settings.speed.toFixed(2)} m/s`;
+    clearTimeout(this.speedSave);
+    this.speedSave = setTimeout(() => this.saveSettings(), 500);
+    if (this.tour) this.updateTimeline();
+    else if (this.settings.mode === 'fly' && !this.measure) this.updateHint();
   }
 
-  tourHint() {
-    const t = this.tour;
-    const left = (t.length - t.s) / this.settings.tourSpeed;
-    this.el.hint.textContent = `Camera path ${Math.round(100 * t.s / t.length)} % · ${formatDuration(left)} left`
-      + ' · wheel or slider: speed · drag to stop';
-  }
-
-  startTour() {
-    this.stopMeasure();
+  // Puts the camera on the path (paused at the current position) if it is not there yet
+  enterTour() {
     if (!this.curve) {
       this.message('This model has no camera path.', 'bad');
-      return;
+      return false;
     }
-    this.tour = { s: 0, length: this.curve.getLength(), hinted: 0 };
-    this.tourDir = null;
-    this.el.tour.setAttribute('aria-pressed', 'true');
-    this.el.tour.textContent = 'Stop camera path';
-    this.tourHint();
+    if (!this.tour) {
+      this.stopMeasure();
+      this.tour = { playing: false, shown: 0 };
+      this.tourDir = null;
+    }
+    return true;
   }
 
+  playTour() {
+    if (!this.enterTour()) return;
+    if (this.tourS >= this.pathLength - 1e-3) this.tourS = 0; // at the end: from the start
+    this.tour.playing = true;
+    this.updateTimeline();
+  }
+
+  pauseTour() {
+    if (!this.tour) return;
+    this.tour.playing = false;
+    this.updateTimeline();
+  }
+
+  // Timeline: jump to s metres along the path; the replay keeps playing if it was
+  seekTour(s) {
+    if (!this.enterTour()) return;
+    this.tourS = THREE.MathUtils.clamp(s, 0, this.pathLength);
+    this.tourDir = null; // look straight in the recorded direction, no smoothing lag
+    this.updateTimeline();
+  }
+
+  // Leaves the replay: the camera stays where it is, free to move again
   stopTour() {
     if (!this.tour) return;
     this.tour = null;
-    this.el.tour.setAttribute('aria-pressed', 'false');
-    this.el.tour.textContent = 'Fly camera path';
     if (this.settings.mode === 'fly') this.fly.syncFromCamera();
     else this.setMode('orbit');
+    this.updateTimeline();
     this.updateHint();
+  }
+
+  updateTimeline() {
+    const len = this.pathLength || 0;
+    this.el.timeline.hidden = !this.curve;
+    if (!this.curve) return;
+    const playing = Boolean(this.tour?.playing);
+    this.el.play.textContent = playing ? '❚❚ Pause' : '▶ Play path';
+    this.el.play.setAttribute('aria-pressed', String(Boolean(this.tour)));
+    if (document.activeElement !== this.el.time || playing) {
+      this.el.time.value = Math.round(TIMELINE_STEPS * this.tourS / Math.max(len, 1e-6));
+    }
+    this.el.timeValue.textContent = `${this.tourS.toFixed(1)} / ${len.toFixed(1)} m`;
+    if (this.tour) {
+      const left = (len - this.tourS) / this.settings.speed;
+      this.el.hint.textContent = `Camera path · ${playing ? `${formatDuration(left)} left at ` : 'paused · '}`
+        + `${this.settings.speed.toFixed(2)} m/s · timeline: move along the path · wheel or slider: speed`
+        + ' · drag the view to leave the path';
+    }
   }
 
   updateTour(dt) {
     const t = this.tour;
-    t.s += this.settings.tourSpeed * dt;
-    if (t.s >= t.length) {
-      this.stopTour();
-      return;
+    if (t.playing) {
+      this.tourS += this.settings.speed * dt;
+      if (this.tourS >= this.pathLength) {
+        this.tourS = this.pathLength; // stays at the end: the timeline can take it back
+        t.playing = false;
+        this.updateTimeline();
+      }
+      t.shown += dt;
+      if (t.shown > 0.1) {
+        t.shown = 0;
+        this.updateTimeline();
+      }
     }
-    t.hinted += dt;
-    if (t.hinted > 0.25) {
-      t.hinted = 0;
-      this.tourHint();
-    }
-    const u = t.s / t.length;
+    const u = this.pathLength ? this.tourS / this.pathLength : 0;
     const pos = this.curve.getPointAt(u);
     // view direction: the recorded camera directions, blended between the two nearest keyframes
     const f = u * (this.path.length - 1);
     const i = Math.min(Math.floor(f), this.path.length - 2);
     const dir = this.path[i].dir.clone().lerp(this.path[i + 1].dir, f - i).normalize();
-    // smooth it, the robot turned in jerks
-    this.tourDir = this.tourDir ? this.tourDir.lerp(dir, Math.min(1, dt * 3)).normalize() : dir;
+    // smoothed while playing, the robot turned in jerks
+    this.tourDir = this.tourDir && t.playing ? this.tourDir.lerp(dir, Math.min(1, dt * 3)).normalize() : dir;
     this.camera.position.copy(pos);
     this.camera.lookAt(pos.clone().add(this.tourDir));
   }
