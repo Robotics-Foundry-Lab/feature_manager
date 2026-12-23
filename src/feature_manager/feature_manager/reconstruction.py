@@ -1,13 +1,14 @@
-"""Recordings of Environment Reconstruction and the 3D models (Gaussian splats) made from them.
+"""Recordings of Environment Reconstruction and the 3D models made from them.
 
 A recording is what the env_reconstruction container writes while it runs:
   <recordings>/<id>/bag/            rosbag2 (mcap): compressed color and depth images, TF
   <recordings>/<id>/recording.json  id, start time, settings; `ended` once the bag is closed
 The PC with the GPU downloads a recording over this API, builds the model with the pipeline in
 env_reconstruction/host (also served here as a tarball) and uploads the result:
-  <models>/<name>/meta.json         name, source recording, splat count, camera path, ...
-  <models>/<name>/scene.sog         compressed splats for the browser (or scene.ply / scene.spz)
+  <models>/<name>/meta.json         name, source recording, point count, camera path, ...
+  <models>/<name>/cloud.ply         point cloud (NVBLOX dots): float x y z, uchar red green blue
   <models>/<name>/preview.jpg       optional thumbnail
+Older models are Gaussian splats instead of a point cloud: scene.sog, scene.spz or scene.ply.
 """
 
 import io
@@ -23,8 +24,10 @@ import yaml
 
 LOG = logging.getLogger('feature_manager.reconstruction')
 
-MODEL_FILES = ('meta.json', 'scene.sog', 'scene.spz', 'scene.ply', 'preview.jpg')
-SPLAT_FILES = ('scene.sog', 'scene.spz', 'scene.ply')  # preferred first
+# What the 3D Scans tab draws, preferred first: a point cloud, or the splats of older models
+WEB_FILES = {'cloud.ply': 'points', 'scene.sog': 'splats', 'scene.spz': 'splats',
+             'scene.ply': 'splats'}
+MODEL_FILES = ('meta.json', *WEB_FILES, 'preview.jpg')
 MAX_UPLOAD = 8 * 1024 ** 3
 MAX_META = 16 * 1024 ** 2
 RECORDING_ID = re.compile(r'^[0-9A-Za-z][0-9A-Za-z_.-]{0,80}$')
@@ -141,8 +144,8 @@ class ReconstructionStore:
         for d in self.models.iterdir():
             if not d.is_dir() or not MODEL_NAME.match(d.name):
                 continue
-            splat = next((f for f in SPLAT_FILES if (d / f).is_file()), None)
-            if not splat or not (d / 'meta.json').is_file():
+            web = next((f for f in WEB_FILES if (d / f).is_file()), None)
+            if not web or not (d / 'meta.json').is_file():
                 continue  # upload not finished
             try:
                 meta = json.loads((d / 'meta.json').read_text())
@@ -150,10 +153,10 @@ class ReconstructionStore:
                 meta = {}
             # The camera path can be large: the viewer gets it from meta.json itself
             summary = {k: v for k, v in meta.items() if k not in ('cameras', 'path')}
-            out.append({**summary, 'name': d.name, 'splat': splat,
-                        'size': (d / splat).stat().st_size,
+            out.append({**summary, 'name': d.name, 'file': web, 'kind': WEB_FILES[web],
+                        'size': (d / web).stat().st_size,
                         'preview': (d / 'preview.jpg').is_file(),
-                        'modified': (d / splat).stat().st_mtime})
+                        'modified': (d / web).stat().st_mtime})
         return sorted(out, key=lambda m: m['modified'], reverse=True)
 
     def model_file(self, name: str, file: str) -> Path:
@@ -175,9 +178,9 @@ class ReconstructionStore:
         if target.name == 'meta.json':
             json.loads(part.read_text())  # refuse broken JSON
         part.replace(target)
-        if target.name in SPLAT_FILES:
-            # One splat file per model: an older format of the same model would be shown instead
-            for other in SPLAT_FILES:
+        if target.name in WEB_FILES:
+            # One file to draw per model: an older one would be shown instead of the new upload
+            for other in WEB_FILES:
                 if other != target.name:
                     (target.parent / other).unlink(missing_ok=True)
         LOG.info('Model %s: received %s (%.1f MB)', target.parent.name, target.name, size / 1e6)

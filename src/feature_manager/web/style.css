@@ -1260,6 +1260,25 @@ a.btn { text-decoration: none; }
 .scans-dock { max-width: min(720px, calc(100% - 376px)); }
 .scans-bar .goal-status { flex-basis: 100%; font-size: 12.5px; }
 .scans-canvas[data-mode="fly"] canvas { cursor: grab; }
+.scans-canvas[data-measure="true"] canvas { cursor: crosshair; }
+.scans-speed { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
+.scans-speed input { width: 90px; margin: 0; accent-color: var(--accent); }
+.scans-speed output { min-width: 58px; color: var(--text); font-variant-numeric: tabular-nums; }
+.scans-view:not([data-kind="points"]) .scans-points-only { display: none; }
+.scans-info { font-size: 12.5px; color: var(--muted); margin: -4px 0 0; }
+.scans-info:empty { display: none; }
+.scans-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--muted); }
+.scans-row .segmented button { padding-inline: 10px; }
+.scans-bar .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.scans-measure-label { position: absolute; transform: translate(-50%, -150%); pointer-events: none; padding: 2px 8px;
+  border-radius: 999px; background: #ffc94d; color: #1b1605; font: 600 12.5px var(--mono); white-space: nowrap;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .5); }
+.scans-measure-label[hidden], .scans-legend[hidden] { display: none; }
+.scans-legend { position: absolute; top: 12px; left: 12px; display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+  border-radius: var(--radius); border: 1px solid var(--border); background: var(--panel-bg); backdrop-filter: blur(10px);
+  font: 12px var(--mono); color: var(--text); }
+.scans-legend i { display: block; width: 140px; height: 8px; border-radius: 4px;
+  background: linear-gradient(90deg, #30123b, #4662d7, #36aaf9, #1ae4b6, #72fe5e, #c8ef34, #faba39, #f66b19, #ca2a04, #7a0403); }
 .scans-progress { position: absolute; top: 12px; left: 12px; width: min(380px, calc(100% - 380px)); padding: 10px 12px;
   border-radius: var(--radius); border: 1px solid var(--border); background: var(--panel-bg); backdrop-filter: blur(10px);
   box-shadow: var(--shadow); font-size: 12.5px; display: flex; flex-direction: column; gap: 6px; }

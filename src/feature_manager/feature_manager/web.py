@@ -393,14 +393,16 @@ def create_app(controller: FeatureController, web_dir: Path, nav=None,
         return {'ok': True}
 
     @app.get('/api/reconstruction/models/{name}/{file}')
-    def model_file(name: str, file: str):
+    def model_file(name: str, file: str, download: bool = False):
+        """download=1: as attachment named after the model, e.g. for CloudCompare."""
         try:
             path = reconstruction_or_503().model_file(name, file)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
         media = {'.json': 'application/json', '.jpg': 'image/jpeg'}.get(path.suffix,
                                                                         'application/octet-stream')
-        return FileResponse(path, media_type=media, headers={'Cache-Control': 'no-cache'})
+        return FileResponse(path, media_type=media, headers={'Cache-Control': 'no-cache'},
+                            filename=f'{path.parent.name}{path.suffix}' if download else None)
 
     @app.put('/api/reconstruction/models/{name}/{file}', status_code=201)
     async def upload_model_file(name: str, file: str, request: Request):

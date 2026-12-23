@@ -1,23 +1,32 @@
-// 3D Scans tab: lists the recordings of Environment Reconstruction and the Gaussian splat
-// models built from them on a PC (env_reconstruction/host), and shows a model to orbit around
-// or fly through. Rendering is Spark (sparkjs.dev) on three.js r180; both are scoped to this
-// folder in the import map of index.html, the 3D Map tab keeps its own three.js.
+// 3D Scans tab: lists the recordings of Environment Reconstruction and the models built from
+// them on a PC (env_reconstruction/host), and shows a model to orbit around or fly through.
+// Models are point clouds (NVBLOX dots, cloud.ply, see points.js); older ones are Gaussian splats
+// drawn by Spark (sparkjs.dev), loaded only for those. Both run on three.js r180, scoped to this
+// folder in the import map of index.html; the 3D Map tab keeps its own three.js.
 //
 // Models are in the robot's map frame (x forward, y left, z up, metres), like the 3D Map tab.
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import {
-  SparkRenderer, SplatMesh, SplatFileType, SplatEdit, SplatEditSdf, SplatEditSdfType,
-  SplatEditRgbaBlendMode,
-} from '../vendor/spark/spark.module.min.js';
+import { EdlPass, PointCloud, parsePly, shuffle } from './points.js';
 
 const SETTINGS_KEY = 'feature-manager.scans';
 const POLL_MS = 5000;
-const FILE_TYPES = { 'scene.sog': SplatFileType.PCSOGSZIP, 'scene.spz': SplatFileType.SPZ, 'scene.ply': SplatFileType.PLY };
-const TOUR_SPEED = 0.35;    // m/s along the camera path
+const TOUR_SPEEDS = [0.05, 2]; // m/s along the camera path: slider range (logarithmic)
 const LOOK_SPEED = 0.0035;  // rad per pixel
 const UP = new THREE.Vector3(0, 0, 1);
+const BACKGROUND = 0x0d1014;
+const MEASURE_COLOR = 0xffc94d;
+const CLICK_PX = 5;         // a press that moves less than this is a click, not a drag
+const DEFAULTS = {
+  mode: 'orbit', cut: null, below: null, path: true, color: 'photo', size: 1.5, shading: 1, detail: 1, tourSpeed: 0.35,
+};
+
+let sparkLib = null; // Spark, imported when the first splat model is shown
+async function spark() {
+  if (!sparkLib) sparkLib = await import('../vendor/spark/spark.module.min.js');
+  return sparkLib;
+}
 
 function loadSettings() {
   try { return JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}; } catch { return {}; }
@@ -40,6 +49,10 @@ function formatDate(value) {
   if (!value) return '';
   const d = typeof value === 'number' ? new Date(value * 1000) : new Date(value);
   return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+function formatMetres(m) {
+  return Math.abs(m) < 1 ? `${Math.round(m * 100)} cm` : `${m.toFixed(2)} m`;
 }
 
 function el(tag, cls, text) {
@@ -191,12 +204,13 @@ class FlyControls {
 export class ScansView {
   constructor(root) {
     this.root = root;
-    this.settings = { mode: 'orbit', cut: null, path: true, ...loadSettings() };
+    this.settings = { ...DEFAULTS, ...loadSettings() };
     this.data = { recordings: [], models: [] };
     this.running = false;
-    this.model = null;      // {name, meta, mesh}
+    this.model = null;      // {name, kind, meta, info, object, cloud (points) or mesh (splats)}
     this.loading = null;    // name being loaded
     this.tour = null;
+    this.measure = null;    // {points: [Vector3]} while measuring
   }
 
   saveSettings() {
@@ -213,19 +227,28 @@ export class ScansView {
       progressBar: $('.scans-progress i'), modes: this.root.querySelectorAll('.scans-mode button'),
       tour: $('.scans-tour'), reset: $('.scans-reset'), hint: $('.scans-hint'), cut: $('.scans-cut'),
       cutValue: $('.scans-cut-value'), showPath: $('.scans-show-path'), help: $('.scans-help'),
-      title: $('.scans-title'),
+      title: $('.scans-title'), below: $('.scans-below'), belowValue: $('.scans-below-value'),
+      size: $('.scans-size'), sizeValue: $('.scans-size-value'), shading: $('.scans-shading'),
+      shadingValue: $('.scans-shading-value'), detail: $('.scans-detail'), detailValue: $('.scans-detail-value'),
+      colors: this.root.querySelectorAll('.scans-color button'), info: $('.scans-info'),
+      top: $('.scans-top'), measure: $('.scans-measure'), shot: $('.scans-shot'),
+      label: $('.scans-measure-label'), legend: $('.scans-legend'),
+      tourSpeed: $('.scans-tour-speed'), tourSpeedValue: $('.scans-tour-speed-value'),
     };
 
     this.renderer = createRenderer();
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.el.canvas.append(this.renderer.domElement);
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0d1014);
+    this.scene.background = new THREE.Color(BACKGROUND);
+    // drawn on top, without depth test: camera path, measurements
+    this.overlay = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(65, 1, 0.02, 500);
     this.camera.up.copy(UP);
     this.camera.position.set(-4, -4, 3);
-    this.spark = new SparkRenderer({ renderer: this.renderer });
-    this.scene.add(this.spark);
+    this.edl = new EdlPass(this.renderer);
+    this.edl.background = BACKGROUND;
+    this.spark = null;
 
     this.grid = new THREE.GridHelper(40, 40, 0x3a414c, 0x22272f);
     this.grid.rotation.x = Math.PI / 2;
@@ -233,11 +256,10 @@ export class ScansView {
     this.grid.material.opacity = 0.5;
     this.scene.add(this.grid);
     this.pathLine = null;
+    this.cutEdit = null; // splats: Spark edit that fades out everything above the cut height
 
-    // Everything above the cut height fades out (to look into rooms from above)
-    this.cutEdit = new SplatEdit({ rgbaBlendMode: SplatEditRgbaBlendMode.MULTIPLY, softEdge: 0.02 });
-    this.cutSdf = new SplatEditSdf({ type: SplatEditSdfType.PLANE, opacity: 0 });
-    this.cutEdit.addSdf(this.cutSdf);
+    this.measureGroup = new THREE.Group();
+    this.overlay.add(this.measureGroup);
 
     this.orbit = new OrbitControls(this.camera, this.renderer.domElement);
     this.orbit.enableDamping = true;
@@ -250,6 +272,22 @@ export class ScansView {
 
     for (const btn of this.el.modes) btn.addEventListener('click', () => this.setMode(btn.dataset.mode));
     this.el.tour.addEventListener('click', () => (this.tour ? this.stopTour() : this.startTour()));
+    // Replay speed: slider 0..100 maps logarithmically onto TOUR_SPEEDS
+    Object.assign(this.el.tourSpeed, { min: 0, max: 100, step: 1, value: this.speedToSlider(this.settings.tourSpeed) });
+    this.el.tourSpeed.addEventListener('input', () => this.setTourSpeed(this.sliderToSpeed(Number(this.el.tourSpeed.value))));
+    this.el.tourSpeed.addEventListener('change', () => this.saveSettings());
+    this.setTourSpeed(this.settings.tourSpeed);
+    // During the replay the wheel sets its speed instead of zooming (which would stop it).
+    // Caught on the way down, before the controls on the canvas see it.
+    this.el.canvas.addEventListener('wheel', (e) => {
+      if (!this.tour) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.setTourSpeed(this.settings.tourSpeed * (e.deltaY > 0 ? 0.85 : 1.18));
+      this.el.tourSpeed.value = this.speedToSlider(this.settings.tourSpeed);
+      clearTimeout(this.speedSave);
+      this.speedSave = setTimeout(() => this.saveSettings(), 500);
+    }, { capture: true, passive: false });
     this.el.reset.addEventListener('click', () => this.resetView());
     this.el.panelToggle.addEventListener('click', () => this.setPanelOpen(this.el.panel.dataset.open !== 'true'));
     this.setPanelOpen(!window.matchMedia('(max-width: 640px)').matches);
@@ -260,8 +298,28 @@ export class ScansView {
       this.saveSettings();
       if (this.pathLine) this.pathLine.visible = this.settings.path;
     });
-    this.el.cut.addEventListener('input', () => this.applyCut(Number(this.el.cut.value)));
-    this.el.cut.addEventListener('change', () => this.saveSettings());
+    this.el.cut.addEventListener('input', () => this.applyCut());
+    this.el.below.addEventListener('input', () => this.applyCut());
+    for (const input of [this.el.cut, this.el.below, this.el.size, this.el.shading, this.el.detail]) {
+      input.addEventListener('change', () => this.saveSettings());
+    }
+    Object.assign(this.el.size, { min: 0.5, max: 4, step: 0.1, value: this.settings.size });
+    Object.assign(this.el.shading, { min: 0, max: 2, step: 0.1, value: this.settings.shading });
+    Object.assign(this.el.detail, { min: 0.05, max: 1, step: 0.05, value: this.settings.detail });
+    this.el.size.addEventListener('input', () => this.applyLook());
+    this.el.shading.addEventListener('input', () => this.applyLook());
+    this.el.detail.addEventListener('input', () => this.applyLook());
+    for (const btn of this.el.colors) {
+      btn.addEventListener('click', () => {
+        this.settings.color = btn.dataset.color;
+        this.saveSettings();
+        this.applyLook();
+      });
+    }
+    this.el.top.addEventListener('click', () => this.topView());
+    this.el.measure.addEventListener('click', () => (this.measure ? this.stopMeasure() : this.startMeasure()));
+    this.el.shot.addEventListener('click', () => { this.wantShot = true; });
+    this.listenForClicks();
 
     const host = window.location.host || 'ROBOT:8080';
     for (const code of this.el.help.querySelectorAll('code[data-template]')) {
@@ -269,8 +327,40 @@ export class ScansView {
     }
 
     this.setMode(this.settings.mode);
+    this.applyLook();
+    this.setKind(null);
     new ResizeObserver(() => this.resize()).observe(this.el.canvas);
     this.resize();
+  }
+
+  // Clicks (not drags) on the model: measure; double-click: look at / orbit around that point
+  listenForClicks() {
+    const dom = this.renderer.domElement;
+    let down = null;
+    dom.addEventListener('pointerdown', (e) => {
+      down = e.isPrimary ? { x: e.clientX, y: e.clientY } : null;
+    });
+    dom.addEventListener('pointerup', (e) => {
+      if (!down || !e.isPrimary) return;
+      const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+      down = null;
+      if (moved < CLICK_PX && this.measure) this.addMeasurePoint(this.pickAt(e));
+    });
+    dom.addEventListener('dblclick', (e) => {
+      if (this.measure) return;
+      const p = this.pickAt(e);
+      if (p) this.focusOn(p);
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.measure && this.running) this.stopMeasure();
+    });
+  }
+
+  // Shows the settings that apply to the model: point clouds have more than splats
+  setKind(kind) {
+    this.root.dataset.kind = kind || '';
+    this.el.measure.disabled = kind !== 'points';
+    if (kind !== 'points') this.stopMeasure();
   }
 
   setPanelOpen(open) {
@@ -308,7 +398,9 @@ export class ScansView {
       }
       const text = el('div', 'maps-text');
       text.append(el('strong', '', m.name));
-      const facts = [m.splats ? `${(m.splats / 1e6).toFixed(2)} M splats` : null, formatBytes(m.size)];
+      const count = m.points ?? m.splats;
+      const unit = m.kind === 'splats' ? 'splats' : 'points';
+      const facts = [count ? `${(count / 1e6).toFixed(2)} M ${unit}` : null, formatBytes(m.size)];
       text.append(el('span', '', facts.filter(Boolean).join(' · ')));
       text.append(el('span', '', [m.recording ? `from ${m.recording}` : '', formatDate(m.created || m.modified)].filter(Boolean).join(' · ')));
       const actions = el('div', 'maps-actions');
@@ -319,7 +411,16 @@ export class ScansView {
       const del = el('button', 'btn danger', 'Delete');
       del.type = 'button';
       del.addEventListener('click', () => this.deleteModel(m.name));
-      actions.append(show, del);
+      actions.append(show);
+      if (m.kind === 'points') {
+        // the cloud as it is, for CloudCompare, MeshLab or Open3D
+        const get = el('a', 'btn', 'Download');
+        get.href = `api/reconstruction/models/${encodeURIComponent(m.name)}/${m.file}?download=1`;
+        get.download = `${m.name}.ply`;
+        get.title = 'The point cloud as PLY, e.g. for CloudCompare or MeshLab';
+        actions.append(get);
+      }
+      actions.append(del);
       li.append(thumb, text, actions);
       return li;
     });
@@ -423,18 +524,47 @@ export class ScansView {
 
   unloadModel() {
     this.stopTour();
+    this.stopMeasure();
     if (this.model) {
-      this.scene.remove(this.model.mesh);
-      this.model.mesh.dispose();
+      this.scene.remove(this.model.object);
+      (this.model.cloud || this.model.mesh).dispose();
     }
+    if (this.cutEdit?.parent) this.scene.remove(this.cutEdit);
+    if (this.spark?.parent) this.scene.remove(this.spark);
     if (this.pathLine) {
-      this.scene.remove(this.pathLine);
+      this.overlay.remove(this.pathLine);
       this.pathLine.geometry.dispose();
       this.pathLine = null;
     }
     this.model = null;
     this.grid.visible = true;
     this.el.title.textContent = '';
+    this.el.info.textContent = '';
+    this.setKind(null);
+  }
+
+  // Point cloud from the PLY file
+  async makePoints(bytes) {
+    const data = parsePly(bytes);
+    if (!data.count) throw new Error('The point cloud is empty');
+    shuffle(data);
+    const cloud = new PointCloud(data);
+    return { cloud, object: cloud.object };
+  }
+
+  // Splats (older models), drawn by Spark
+  async makeSplats(bytes, file) {
+    const lib = await spark();
+    if (!this.spark) {
+      this.spark = new lib.SparkRenderer({ renderer: this.renderer });
+      this.cutEdit = new lib.SplatEdit({ rgbaBlendMode: lib.SplatEditRgbaBlendMode.MULTIPLY, softEdge: 0.02 });
+      this.cutSdf = new lib.SplatEditSdf({ type: lib.SplatEditSdfType.PLANE, opacity: 0 });
+      this.cutEdit.addSdf(this.cutSdf);
+    }
+    const types = { 'scene.sog': lib.SplatFileType.PCSOGSZIP, 'scene.spz': lib.SplatFileType.SPZ, 'scene.ply': lib.SplatFileType.PLY };
+    const mesh = new lib.SplatMesh({ fileBytes: bytes, fileType: types[file], fileName: file });
+    await mesh.initialized;
+    return { mesh, object: mesh };
   }
 
   async loadModel(name) {
@@ -444,21 +574,28 @@ export class ScansView {
     this.renderLists();
     this.showOverlay();
     const base = `api/reconstruction/models/${encodeURIComponent(name)}`;
+    const kind = info.kind === 'splats' ? 'splats' : 'points';
     try {
       const meta = await (await api(`${base}/meta.json`)).json();
-      const bytes = await this.download(`${base}/${info.splat}`, info.size, name);
+      const bytes = await this.download(`${base}/${info.file}`, info.size, name);
       this.progress(`Preparing ${name}…`, 1);
-      const mesh = new SplatMesh({ fileBytes: bytes, fileType: FILE_TYPES[info.splat], fileName: info.splat });
-      await mesh.initialized;
+      // let the progress bar paint before the parsing blocks for a moment
+      await new Promise((resolve) => { setTimeout(resolve, 30); });
+      const made = kind === 'points' ? await this.makePoints(bytes) : await this.makeSplats(bytes, info.file);
       this.unloadModel();
-      this.scene.add(mesh);
-      this.grid.visible = false; // splats write no depth: the grid would show through them
-      this.model = { name, meta, mesh, info };
+      if (kind === 'splats') this.scene.add(this.spark);
+      this.scene.add(made.object);
+      // splats write no depth, so the grid would show through them; the dots cover the floor
+      this.grid.visible = false;
+      this.model = { name, kind, meta, info, ...made };
       this.settings.model = name;
       this.saveSettings();
+      this.setKind(kind);
       this.el.title.textContent = name;
+      this.el.info.textContent = this.describe();
       this.buildPath(meta);
       this.setupCut(meta);
+      this.applyLook();
       this.resetView();
       this.message('');
     } catch (err) {
@@ -510,29 +647,58 @@ export class ScansView {
     this.pathLine = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: 0x4d8bf5, transparent: true, opacity: 0.8, depthTest: false }));
     this.pathLine.renderOrder = 10;
     this.pathLine.visible = this.settings.path;
-    this.scene.add(this.pathLine);
+    this.overlay.add(this.pathLine);
+  }
+
+  // One line about the shown model: size, spacing of the dots, poses
+  describe() {
+    const { meta, cloud } = this.model;
+    const size = this.bounds().getSize(new THREE.Vector3());
+    const facts = [`${size.x.toFixed(1)} × ${size.y.toFixed(1)} × ${size.z.toFixed(1)} m`];
+    if (cloud) facts.unshift(`${(cloud.count / 1e6).toFixed(2)} M points`);
+    if (meta.voxel) facts.push(`${formatMetres(meta.voxel)} apart`);
+    if (meta.poses) facts.push(meta.poses);
+    return facts.join(' · ');
   }
 
   bounds() {
     const b = this.model?.meta?.bounds;
     if (b && b.min && b.max) return new THREE.Box3(new THREE.Vector3(...b.min), new THREE.Vector3(...b.max));
+    if (this.model?.cloud) return this.model.cloud.box.clone();
     return new THREE.Box3(new THREE.Vector3(-2, -2, 0), new THREE.Vector3(2, 2, 2));
   }
 
+  // Height sliders: "hide above" (to look into rooms from above) and, for point clouds, "hide
+  // below" (to lift furniture off the floor). Their ends mean off.
   setupCut(meta) {
     const box = this.bounds();
     const floor = meta.floor_z ?? 0;
+    const lo = Math.min(box.min.z, floor);
     this.cutRange = { min: floor + 0.1, max: Math.max(box.max.z, floor + 0.5) };
+    this.belowRange = { min: lo, max: this.cutRange.max - 0.1 };
+    this.ramp = { min: floor, max: Math.max(box.max.z, floor + 0.5) };
     Object.assign(this.el.cut, { min: this.cutRange.min, max: this.cutRange.max, step: 0.05 });
-    const value = this.settings.cut == null ? this.cutRange.max : THREE.MathUtils.clamp(this.settings.cut, this.cutRange.min, this.cutRange.max);
-    this.el.cut.value = value;
-    this.applyCut(value);
+    Object.assign(this.el.below, { min: this.belowRange.min, max: this.belowRange.max, step: 0.05 });
+    const clamp = (v, r, off) => (v == null ? off : THREE.MathUtils.clamp(v, r.min, r.max));
+    this.el.cut.value = clamp(this.settings.cut, this.cutRange, this.cutRange.max);
+    this.el.below.value = clamp(this.settings.below, this.belowRange, this.belowRange.min);
+    this.applyCut();
   }
 
-  applyCut(value) {
+  applyCut() {
+    const value = Number(this.el.cut.value);
     const off = !this.cutRange || value >= this.cutRange.max - 1e-6;
     this.settings.cut = off ? null : value;
     this.el.cutValue.textContent = off ? 'Off' : `${value.toFixed(2)} m`;
+    const below = Number(this.el.below.value);
+    const belowOff = !this.belowRange || below <= this.belowRange.min + 1e-6;
+    this.settings.below = belowOff ? null : below;
+    this.el.belowValue.textContent = belowOff ? 'Off' : `${below.toFixed(2)} m`;
+    if (this.model?.cloud) {
+      this.model.cloud.setClip(belowOff ? -1e9 : below, off ? 1e9 : value);
+      return;
+    }
+    if (!this.cutEdit) return;
     if (off) {
       if (this.cutEdit.parent) this.scene.remove(this.cutEdit);
       return;
@@ -542,6 +708,144 @@ export class ScansView {
     this.cutSdf.position.set(0, 0, value);
     this.cutSdf.rotation.set(Math.PI, 0, 0);
     if (!this.cutEdit.parent) this.scene.add(this.cutEdit);
+  }
+
+  // Colour, dot size, shading and the share of points drawn (point clouds only)
+  applyLook() {
+    const s = this.settings;
+    s.size = Number(this.el.size.value);
+    s.shading = Number(this.el.shading.value);
+    s.detail = Number(this.el.detail.value);
+    for (const btn of this.el.colors) btn.setAttribute('aria-pressed', String(btn.dataset.color === s.color));
+    const voxel = this.model?.meta?.voxel || 0.02;
+    this.el.sizeValue.textContent = formatMetres(voxel * s.size);
+    this.el.shadingValue.textContent = s.shading ? `${s.shading.toFixed(1)}×` : 'Off';
+    this.el.detailValue.textContent = `${Math.round(s.detail * 100)} %`;
+    this.edl.strength = s.shading;
+    const cloud = this.model?.cloud;
+    if (cloud) {
+      cloud.size = voxel * s.size;
+      cloud.mode = s.color;
+      cloud.setShown(s.detail);
+      if (this.ramp) cloud.setRamp(this.ramp.min, this.ramp.max);
+      this.el.detailValue.textContent += ` · ${(cloud.shown / 1e6).toFixed(2)} M`;
+    }
+    // colour scale for "Height"
+    const legend = s.color === 'height' && cloud && this.ramp;
+    this.el.legend.hidden = !legend;
+    if (legend) {
+      const [lo, hi] = this.el.legend.querySelectorAll('span');
+      lo.textContent = `${this.ramp.min.toFixed(1)} m`;
+      hi.textContent = `${this.ramp.max.toFixed(1)} m`;
+    }
+  }
+
+  // The model point under a mouse event, or null
+  pickAt(e) {
+    const cloud = this.model?.cloud;
+    if (!cloud) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    return cloud.pick(this.camera, e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+  }
+
+  // Double-click: orbit around the point, or in fly mode turn towards it
+  focusOn(p) {
+    this.stopTour();
+    if (this.settings.mode === 'fly') {
+      this.camera.lookAt(p);
+      this.fly.syncFromCamera();
+    } else {
+      this.orbit.target.copy(p);
+      this.orbit.update();
+    }
+  }
+
+  startMeasure() {
+    if (!this.model?.cloud) return;
+    this.stopTour();
+    this.measure = { points: [] };
+    this.el.measure.setAttribute('aria-pressed', 'true');
+    this.el.canvas.dataset.measure = 'true';
+    this.updateMeasure();
+  }
+
+  stopMeasure() {
+    if (!this.measure) return;
+    this.measure = null;
+    this.el.measure.setAttribute('aria-pressed', 'false');
+    delete this.el.canvas.dataset.measure;
+    this.updateMeasure();
+  }
+
+  // Two clicks give a distance; a third starts a new one
+  addMeasurePoint(p) {
+    if (!this.measure) return;
+    if (!p) {
+      this.el.hint.textContent = 'No point there: click on the model.';
+      return;
+    }
+    if (this.measure.points.length >= 2) this.measure.points = [];
+    this.measure.points.push(p);
+    this.updateMeasure();
+  }
+
+  updateMeasure() {
+    const group = this.measureGroup;
+    for (const child of [...group.children]) {
+      group.remove(child);
+      child.geometry.dispose();
+    }
+    const points = this.measure?.points || [];
+    const material = this.measureMaterial ||= new THREE.MeshBasicMaterial({ color: MEASURE_COLOR, depthTest: false, transparent: true });
+    for (const p of points) {
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 10), material);
+      dot.position.copy(p);
+      dot.renderOrder = 20;
+      group.add(dot);
+    }
+    if (points.length === 2) {
+      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),
+        this.measureLine ||= new THREE.LineBasicMaterial({ color: MEASURE_COLOR, depthTest: false, transparent: true }));
+      line.renderOrder = 20;
+      group.add(line);
+    }
+    this.el.label.hidden = points.length !== 2;
+    if (!this.measure) {
+      this.updateHint();
+      return;
+    }
+    const xyz = (p) => `${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}`;
+    if (points.length === 2) {
+      const [a, b] = points;
+      const d = a.distanceTo(b);
+      this.el.label.textContent = formatMetres(d);
+      this.el.hint.textContent = `${formatMetres(d)} · horizontal ${formatMetres(Math.hypot(b.x - a.x, b.y - a.y))}`
+        + ` · height ${b.z >= a.z ? '+' : '−'}${formatMetres(Math.abs(b.z - a.z))} · click again for a new one, Esc to stop`;
+    } else if (points.length === 1) {
+      this.el.hint.textContent = `From (${xyz(points[0])}) m: click the second point`;
+    } else {
+      this.el.hint.textContent = 'Measure: click two points of the model · Esc to stop';
+    }
+  }
+
+  // per frame: dots of constant size on screen, label at the middle of the line
+  placeMeasure() {
+    const points = this.measure?.points;
+    if (!points?.length) return;
+    const h = this.el.canvas.clientHeight || 1;
+    const perPx = 2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) / h;
+    for (const dot of this.measureGroup.children) {
+      if (dot.isMesh) dot.scale.setScalar(4 * perPx * Math.max(0.05, dot.position.distanceTo(this.camera.position)));
+    }
+    if (points.length === 2) {
+      const mid = points[0].clone().add(points[1]).multiplyScalar(0.5).project(this.camera);
+      const visible = mid.z < 1 && Math.abs(mid.x) < 1.2 && Math.abs(mid.y) < 1.2;
+      this.el.label.hidden = !visible;
+      if (visible) {
+        this.el.label.style.left = `${(mid.x * 0.5 + 0.5) * this.el.canvas.clientWidth}px`;
+        this.el.label.style.top = `${(0.5 - mid.y * 0.5) * h}px`;
+      }
+    }
   }
 
   // ------------------------------------------------------------ camera
@@ -568,7 +872,24 @@ export class ScansView {
   updateHint() {
     this.el.hint.textContent = this.settings.mode === 'fly'
       ? `Drag to look · W A S D to move · Q / E down / up · Shift faster · wheel: speed ${this.fly.speed.toFixed(2)} m/s`
-      : 'Drag to rotate · right-drag to pan · wheel to zoom';
+      : 'Drag to rotate · right-drag to pan · wheel to zoom · double-click a point to orbit around it';
+    if (this.measure) this.updateMeasure();
+  }
+
+  // Straight down onto the whole model, x to the right (like the map)
+  topView() {
+    this.stopTour();
+    if (this.settings.mode === 'fly') this.setMode('orbit');
+    const box = this.bounds();
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    const tan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
+    const height = 0.7 * Math.max(size.y, size.x / this.camera.aspect, 2) / tan;
+    center.z = Math.min(box.min.z, 0);
+    // a hair south of the centre: exactly overhead, "up" would be undefined
+    this.camera.position.set(center.x, center.y - 1e-3 * height, box.max.z + height);
+    this.orbit.target.copy(center);
+    this.camera.lookAt(center);
   }
 
   // Overview from a corner above the model; in fly mode at the start of the camera path
@@ -591,14 +912,41 @@ export class ScansView {
     if (this.settings.mode === 'fly') this.fly.syncFromCamera();
   }
 
+  sliderToSpeed(v) {
+    const [lo, hi] = TOUR_SPEEDS;
+    return lo * (hi / lo) ** (v / 100);
+  }
+
+  speedToSlider(speed) {
+    const [lo, hi] = TOUR_SPEEDS;
+    return Math.round(100 * Math.log(speed / lo) / Math.log(hi / lo));
+  }
+
+  setTourSpeed(speed) {
+    const [lo, hi] = TOUR_SPEEDS;
+    this.settings.tourSpeed = THREE.MathUtils.clamp(speed, lo, hi);
+    this.el.tourSpeedValue.textContent = `${this.settings.tourSpeed.toFixed(2)} m/s`;
+    if (this.tour) this.tourHint();
+  }
+
+  tourHint() {
+    const t = this.tour;
+    const left = (t.length - t.s) / this.settings.tourSpeed;
+    this.el.hint.textContent = `Camera path ${Math.round(100 * t.s / t.length)} % · ${formatDuration(left)} left`
+      + ' · wheel or slider: speed · drag to stop';
+  }
+
   startTour() {
+    this.stopMeasure();
     if (!this.curve) {
       this.message('This model has no camera path.', 'bad');
       return;
     }
-    this.tour = { s: 0, length: this.curve.getLength() };
+    this.tour = { s: 0, length: this.curve.getLength(), hinted: 0 };
+    this.tourDir = null;
     this.el.tour.setAttribute('aria-pressed', 'true');
     this.el.tour.textContent = 'Stop camera path';
+    this.tourHint();
   }
 
   stopTour() {
@@ -608,14 +956,20 @@ export class ScansView {
     this.el.tour.textContent = 'Fly camera path';
     if (this.settings.mode === 'fly') this.fly.syncFromCamera();
     else this.setMode('orbit');
+    this.updateHint();
   }
 
   updateTour(dt) {
     const t = this.tour;
-    t.s += TOUR_SPEED * dt;
+    t.s += this.settings.tourSpeed * dt;
     if (t.s >= t.length) {
       this.stopTour();
       return;
+    }
+    t.hinted += dt;
+    if (t.hinted > 0.25) {
+      t.hinted = 0;
+      this.tourHint();
     }
     const u = t.s / t.length;
     const pos = this.curve.getPointAt(u);
@@ -645,8 +999,46 @@ export class ScansView {
     if (this.tour) this.updateTour(dt);
     else if (this.settings.mode === 'fly') this.fly.update(dt);
     else this.orbit.update();
-    this.renderer.render(this.scene, this.camera);
+    this.render();
+    if (this.wantShot) {
+      this.wantShot = false;
+      this.screenshot(); // right after drawing: the canvas is cleared once the frame is shown
+    }
   };
+
+  render() {
+    const r = this.renderer;
+    const cloud = this.model?.cloud;
+    if (cloud) {
+      const size = r.getDrawingBufferSize(new THREE.Vector2());
+      cloud.updateScale(this.camera, size.y, r.getPixelRatio());
+      this.edl.dotSize = cloud.size;
+      this.edl.render(this.scene, this.camera);
+    } else {
+      r.render(this.scene, this.camera);
+    }
+    this.placeMeasure();
+    r.autoClear = false;
+    r.render(this.overlay, this.camera);
+    r.autoClear = true;
+  }
+
+  screenshot() {
+    const name = (this.model?.name || '3D scan').replace(/[^\w .()-]+/g, '_');
+    this.renderer.domElement.toBlob((blob) => {
+      if (!blob) {
+        this.message('The browser gave no picture of the view.', 'bad');
+        return;
+      }
+      const a = el('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${name}.png`;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    }, 'image/png');
+  }
 
   // ------------------------------------------------------------ lifecycle
 
@@ -666,6 +1058,7 @@ export class ScansView {
     cancelAnimationFrame(this.raf);
     clearInterval(this.poll);
     this.stopTour();
+    this.stopMeasure();
     if (this.fly) this.fly.keys.clear();
   }
 }

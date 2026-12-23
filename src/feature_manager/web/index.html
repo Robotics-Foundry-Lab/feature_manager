@@ -256,6 +256,8 @@
       </div>
     </div>
     <div class="scans-progress" hidden><span></span><div class="scans-progress-bar"><i></i></div></div>
+    <div class="scans-measure-label" hidden></div>
+    <div class="scans-legend" hidden aria-label="Height colours"><span></span><i></i><span></span></div>
     <aside class="map-panel scans-panel" data-open="true">
       <header class="map-panel-head">
         <h2>3D Scans</h2>
@@ -263,9 +265,29 @@
         <button type="button" class="link panel-toggle">Hide</button>
       </header>
       <div class="map-panel-body">
+        <p class="scans-info"></p>
         <div class="map-settings">
-          <label class="range">Cut above <output class="scans-cut-value"></output>
+          <div class="scans-row scans-points-only">Colour
+            <div class="segmented scans-color" role="group" aria-label="Colour of the points">
+              <button type="button" data-color="photo" title="Colours from the camera images">Photo</button>
+              <button type="button" data-color="height" title="Colour by height above the floor">Height</button>
+              <button type="button" data-color="plain" title="One colour: shows the shape alone">Plain</button>
+            </div>
+          </div>
+          <label class="range scans-points-only">Dot size <output class="scans-size-value"></output>
+            <input type="range" class="scans-size" aria-label="Size of the dots">
+          </label>
+          <label class="range scans-points-only">Shading <output class="scans-shading-value"></output>
+            <input type="range" class="scans-shading" aria-label="Darken edges and depth steps (Eye-Dome Lighting)">
+          </label>
+          <label class="range scans-points-only">Points shown <output class="scans-detail-value"></output>
+            <input type="range" class="scans-detail" aria-label="Share of the points drawn; fewer is faster on weak devices">
+          </label>
+          <label class="range">Hide above <output class="scans-cut-value"></output>
             <input type="range" class="scans-cut" aria-label="Hide the model above this height">
+          </label>
+          <label class="range scans-points-only">Hide below <output class="scans-below-value"></output>
+            <input type="range" class="scans-below" aria-label="Hide the model below this height">
           </label>
           <label class="check"><input type="checkbox" class="scans-show-path"> Show camera path</label>
         </div>
@@ -282,8 +304,9 @@
           <code data-template="curl -L http://{robot}/api/reconstruction/pipeline.tar.gz | tar xz &amp;&amp; cd env_reconstruction_host &amp;&amp; ./envrec.sh setup"></code>
           <p>Then for a recording (<em>Copy build command</em> above):</p>
           <code data-template="./envrec.sh build --robot {robot} --recording RECORDING_ID"></code>
-          <p>It downloads the recording, computes the camera poses, trains the splats on the GPU
-            (about 30 min) and uploads the model here.</p>
+          <p>It downloads the recording, fuses the depth images with NVBLOX on the GPU along the
+            loop closed SLAM path (a few minutes), colours the dots from the photos and uploads
+            the point cloud here.</p>
         </details>
       </div>
     </aside>
@@ -293,8 +316,15 @@
           <button type="button" data-mode="orbit" aria-pressed="true">Orbit</button>
           <button type="button" data-mode="fly" aria-pressed="false">Fly</button>
         </div>
+        <button type="button" class="btn scans-top">Top view</button>
+        <button type="button" class="btn scans-measure" aria-pressed="false" title="Click two points to measure their distance">Measure</button>
         <button type="button" class="btn scans-tour" aria-pressed="false">Fly camera path</button>
+        <label class="scans-speed" title="Speed of the camera path replay; the mouse wheel changes it during the replay">
+          <input type="range" class="scans-tour-speed" aria-label="Replay speed">
+          <output class="scans-tour-speed-value"></output>
+        </label>
         <button type="button" class="btn scans-reset">Reset view</button>
+        <button type="button" class="btn scans-shot" title="Save the view as PNG">Screenshot</button>
         <p class="goal-status scans-hint"></p>
       </div>
     </div>

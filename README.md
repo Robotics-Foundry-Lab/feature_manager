@@ -54,11 +54,14 @@ stops and restarts them, with selectable options, from a web UI and over ROS top
   (`.posegraph`, `.data`) plus a map_server image (`.png`, `.yaml`), see
   [`maps.py`](src/feature_manager/feature_manager/maps.py). Loading stops a running goal; goals
   and trajectories are in the coordinates of the map that is loaded.
-* **3D Scans:** recordings of *Environment Reconstruction* and the photorealistic 3D models
-  (Gaussian splats) a PC with an NVIDIA GPU builds from them, see
-  [`env_reconstruction/README.md`](../env_reconstruction/README.md). The tab lists both, shows a
-  model with [Spark](https://sparkjs.dev) (orbit, fly with W A S D, replay the camera path, cut
-  above a height) and gives the command that builds a recording on the PC. The PC talks to
+* **3D Scans:** recordings of *Environment Reconstruction* and the 3D point clouds (NVBLOX dots
+  coloured from the photos) a PC with an NVIDIA GPU builds from them, see
+  [`env_reconstruction/README.md`](../env_reconstruction/README.md). The tab lists both and shows
+  a model ([`web/scans/points.js`](src/feature_manager/web/scans/points.js): round dots with
+  Eye-Dome Lighting): orbit, fly with W A S D, top view, replay the camera path, colour by photo
+  or height, dot size, hide above / below a height, measure distances, screenshot, download the
+  PLY. Older Gaussian splat models are drawn with [Spark](https://sparkjs.dev). It also gives the
+  command that builds a recording on the PC. The PC talks to
   `/api/reconstruction` ([`reconstruction.py`](src/feature_manager/feature_manager/reconstruction.py)):
   it downloads the recording and the pipeline itself (`pipeline.tar.gz`) and uploads the model.
   The tab uses three.js r180 (Spark needs it), scoped to `web/scans/` in the import map; the 3D Map

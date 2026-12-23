@@ -69,12 +69,16 @@ def test_model_upload_lists_only_complete_models(store):
                                                       'splats': 5, 'path': [[0] * 6]}).encode())
     models = store.list_models()
     assert [m['name'] for m in models] == ['Kitchen']
-    assert models[0]['splat'] == 'scene.ply' and 'path' not in models[0]
+    assert models[0]['file'] == 'scene.ply' and models[0]['kind'] == 'splats'
+    assert 'path' not in models[0]
     assert store.list_recordings()[1]['models'] == ['Kitchen']
-    # a newer format replaces the old one
+    # a newer upload replaces the old file: splats of an old build by the point cloud
     upload(store, 'Kitchen', 'scene.sog', b'sog')
-    assert store.list_models()[0]['splat'] == 'scene.sog'
+    assert store.list_models()[0]['file'] == 'scene.sog'
     assert not (store.models / 'Kitchen' / 'scene.ply').exists()
+    upload(store, 'Kitchen', 'cloud.ply', b'ply')
+    assert [(m['file'], m['kind']) for m in store.list_models()] == [('cloud.ply', 'points')]
+    assert not (store.models / 'Kitchen' / 'scene.sog').exists()
 
 
 def test_model_upload_refuses_bad_input(store):
