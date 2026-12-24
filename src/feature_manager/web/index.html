@@ -275,6 +275,10 @@
           <button type="button" class="btn scans-clear" title="Clear everything measured" hidden>Reset</button>
         </div>
       </div>
+      <section class="scans-photos" aria-label="Photos of the selected object" hidden>
+        <header><strong></strong><span></span></header>
+        <div class="scans-photos-row"></div>
+      </section>
       <div class="scans-progress" hidden><span></span><div class="scans-progress-bar"><i></i></div></div>
       <div class="scans-legend" hidden aria-label="Height colours"><span></span><i></i><span></span></div>
     </div>
@@ -320,6 +324,9 @@
             </div>
           </div>
           <label class="check scans-scene-only"><input type="checkbox" class="scans-show-boxes"> Show object boxes</label>
+          <label class="range scans-scene-only" title="Hide objects the detector was less sure of: boxes, list and floor plan">Min. confidence <output class="scans-sure-value"></output>
+            <input type="range" class="scans-sure" min="0" max="0.95" step="0.05" aria-label="Hide objects with a lower confidence">
+          </label>
           <label class="check"><input type="checkbox" class="scans-show-path"> Show camera path</label>
         </div>
         <div class="scans-scene-only scans-found">
@@ -376,6 +383,16 @@
       <div class="scans-plan-actions">
         <button type="button" class="btn primary scans-plan-save">Save as PNG</button>
         <button type="button" class="btn scans-plan-close">Close</button>
+      </div>
+    </dialog>
+    <dialog class="scans-plan scans-photo" aria-label="Photo of the object">
+      <div class="scans-photo-view"></div>
+      <div class="scans-plan-actions">
+        <p class="scans-photo-text" aria-live="polite"></p>
+        <label class="check"><input type="checkbox" class="scans-photo-outline" checked> Outline</label>
+        <button type="button" class="btn scans-photo-back" aria-label="Previous photo">‹</button>
+        <button type="button" class="btn scans-photo-next" aria-label="Next photo">›</button>
+        <button type="button" class="btn scans-photo-close">Close</button>
       </div>
     </dialog>
   </section>

@@ -10,6 +10,7 @@ env_reconstruction/host (also served here as a tarball) and uploads the result:
   <models>/<name>/preview.jpg       optional thumbnail
   <models>/<name>/scene.json        optional: floor, walls, identified objects with 3D boxes
   <models>/<name>/points.bin        with scene.json: segment and "first seen" of every point
+  <models>/<name>/photo_0012.jpg    with scene.json: photos the objects were found in ("views")
 """
 
 import io
@@ -28,6 +29,7 @@ LOG = logging.getLogger('feature_manager.reconstruction')
 CLOUD_FILE = 'cloud.ply'  # what the 3D Scans tab draws
 SCENE_FILES = ('scene.json', 'points.bin')
 MODEL_FILES = ('meta.json', CLOUD_FILE, 'preview.jpg', *SCENE_FILES)
+PHOTO_FILE = re.compile(r'^photo_[0-9]{4}\.jpg$')
 MAX_UPLOAD = 8 * 1024 ** 3
 MAX_META = 16 * 1024 ** 2
 RECORDING_ID = re.compile(r'^[0-9A-Za-z][0-9A-Za-z_.-]{0,80}$')
@@ -40,6 +42,10 @@ def clean_model_name(name: str) -> str:
     if not MODEL_NAME.match(name) or name.endswith('.'):
         raise ValueError('Model names have 1-60 characters: letters, digits, spaces and - _ . ( )')
     return name
+
+
+def _is_model_file(file: str) -> bool:
+    return file in MODEL_FILES or bool(PHOTO_FILE.fullmatch(file))
 
 
 def _dir_size(path: Path) -> int:
@@ -161,7 +167,7 @@ class ReconstructionStore:
         return sorted(out, key=lambda m: m['modified'], reverse=True)
 
     def model_file(self, name: str, file: str) -> Path:
-        if file not in MODEL_FILES:
+        if not _is_model_file(file):
             raise KeyError(f'No file {file!r}')
         path = self._model_dir(name) / file
         if not path.is_file():
@@ -170,8 +176,8 @@ class ReconstructionStore:
 
     def upload_target(self, name: str, file: str) -> Path:
         """Where an upload goes; written to a .part file first, see finish_upload."""
-        if file not in MODEL_FILES:
-            raise ValueError(f'Allowed files: {", ".join(MODEL_FILES)}')
+        if not _is_model_file(file):
+            raise ValueError(f'Allowed files: {", ".join(MODEL_FILES)}, photo_0000.jpg')
         return self._model_dir(name, create=True) / f'.{file}.part'
 
     def finish_upload(self, part: Path, size: int):
@@ -183,6 +189,8 @@ class ReconstructionStore:
             # the old analysis belongs to the old points; a new one is uploaded after the cloud
             for old in SCENE_FILES:
                 (target.parent / old).unlink(missing_ok=True)
+            for old in target.parent.glob('photo_*.jpg'):
+                old.unlink()
         LOG.info('Model %s: received %s (%.1f MB)', target.parent.name, target.name, size / 1e6)
 
     def delete_model(self, name: str):

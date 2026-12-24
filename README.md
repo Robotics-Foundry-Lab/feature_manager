@@ -64,7 +64,8 @@ stops and restarts them, with selectable options, from a web UI and over ROS top
   command that builds a recording on the PC. If the PC also analysed the scan (`scene.json` and
   `points.bin` of the model), it shows the objects found with 3D boxes
   ([`insight.js`](src/feature_manager/web/scans/insight.js)), hides floor, walls or ceiling, and
-  names walls and objects on the floor plan. The PC talks to
+  names walls and objects on the floor plan. A selected object shows up to three photos it was found
+  in (`photo_*.jpg`), and *Min. confidence* hides the objects the detector was less sure of. The PC talks to
   `/api/reconstruction` ([`reconstruction.py`](src/feature_manager/feature_manager/reconstruction.py)):
   it downloads the recording and the pipeline itself (`pipeline.tar.gz`) and uploads the model.
   The tab uses three.js r180, scoped to `web/scans/` in the import map; the 3D Map

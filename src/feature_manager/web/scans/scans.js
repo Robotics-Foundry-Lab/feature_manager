@@ -7,8 +7,8 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { CutBox, ObjectBoxes, css, floorPlan, robotMarker, sizeText } from './insight.js';
-import { EdlPass, FIRST_OBJECT, PointCloud, parsePly, parseSegments, segmentColor, shuffle } from './points.js';
+import { CutBox, ObjectBoxes, css, floorPlan, photoCrop, photoFrame, robotMarker, sizeText } from './insight.js';
+import { EdlPass, PointCloud, parsePly, parseSegments, segmentColor, shuffle } from './points.js';
 
 const SETTINGS_KEY = 'feature-manager.scans';
 const POLL_MS = 5000;
@@ -28,7 +28,7 @@ const GRAB_PX = { mouse: 12, touch: 24 }; // a press this close to a corner grab
 const EDGE_PX = { mouse: 8, touch: 18 };  // and this close to an edge of a closed polygon, the edge
 const FLAT_WARN = 0.05;     // area: corners further off their common plane than this (m) are noted
 const DEFAULTS = {
-  parts: {}, boxes: true, mode: 'orbit', cut: null, below: null, path: true, dock: true, color: 'photo', size: 1.5, shading: 1, detail: 1, speed: 0.5,
+  parts: {}, boxes: true, sure: 0, mode: 'orbit', cut: null, below: null, path: true, dock: true, color: 'photo', size: 1.5, shading: 1, detail: 1, speed: 0.5,
 };
 
 function loadSettings() {
@@ -287,6 +287,9 @@ export class ScansView {
       play: $('.scans-play'), build: $('.scans-build'), cutBox: $('.scans-cutbox'), plan: $('.scans-plan-open'),
       planDialog: $('.scans-plan'), planSave: $('.scans-plan-save'), planView: $('.scans-plan-view'),
       parts: this.root.querySelectorAll('.scans-parts button'), showBoxes: $('.scans-show-boxes'),
+      sure: $('.scans-sure'), sureValue: $('.scans-sure-value'), photos: $('.scans-photos'), photoDialog: $('.scans-photo'),
+      photoView: $('.scans-photo-view'), photoText: $('.scans-photo-text'), photoOutline: $('.scans-photo-outline'),
+      photoBack: $('.scans-photo-back'), photoNext: $('.scans-photo-next'),
       objects: $('.scans-objects'), objectsHead: $('.scans-objects-head'), room: $('.scans-room'), timeline: $('.scans-timeline'), time: $('.scans-time'),
       timeValue: $('.scans-time-value'), reset: $('.scans-reset'), hint: $('.scans-hint'), cut: $('.scans-cut'),
       cutValue: $('.scans-cut-value'), showPath: $('.scans-show-path'), help: $('.scans-help'),
@@ -432,6 +435,22 @@ export class ScansView {
       this.settings.boxes = this.el.showBoxes.checked;
       this.saveSettings();
     });
+    this.el.sure.value = this.settings.sure;
+    this.el.sure.addEventListener('input', () => {
+      this.settings.sure = Number(this.el.sure.value);
+      this.saveSettings();
+      this.applySure();
+    });
+    this.el.photoDialog.addEventListener('click', (e) => {
+      if (e.target === this.el.photoDialog || e.target.closest('.scans-photo-close')) this.el.photoDialog.close();
+    });
+    this.el.photoDialog.addEventListener('keydown', (e) => {
+      const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+      if (step) this.showPhoto(this.photo + step);
+    });
+    this.el.photoBack.addEventListener('click', () => this.showPhoto(this.photo - 1));
+    this.el.photoNext.addEventListener('click', () => this.showPhoto(this.photo + 1));
+    this.el.photoOutline.addEventListener('change', () => { this.el.photoView.dataset.outline = String(this.el.photoOutline.checked); });
     this.listenForCutBox(); // before the others: its handles lie on top
     this.listenForClicks();
     this.listenForCorners();
@@ -1100,9 +1119,9 @@ export class ScansView {
   setScene(scene) {
     this.root.dataset.scene = String(Boolean(scene));
     this.selected = null;
+    this.showPhotos(null);
     const objects = scene?.objects || [];
     this.boxes.set(objects);
-    this.el.objectsHead.textContent = `Objects (${objects.length})`;
     this.el.objects.replaceChildren(...objects.map((object) => {
       const li = el('li');
       const button = el('button', 'scans-object');
@@ -1111,7 +1130,8 @@ export class ScansView {
       button.title = `Seen in ${object.photos} photos, ${Math.round(object.score * 100)} % sure`;
       const chip = el('i');
       chip.style.background = css(segmentColor(object.segment));
-      button.append(chip, el('span', '', object.name), el('output', '', sizeText(object.size)));
+      button.append(chip, el('span', '', object.name), el('output', '', sizeText(object.size)),
+        el('output', 'scans-object-sure', `${Math.round(object.score * 100)} %`));
       button.addEventListener('click', () => {
         const again = this.selected === object.segment;
         this.selectObject(again ? null : object.segment);
@@ -1120,6 +1140,7 @@ export class ScansView {
       li.append(button);
       return li;
     }));
+    this.applySure();
     if (scene && !objects.length) this.el.objects.append(el('li', 'maps-empty', 'No object was identified in this scan.'));
     const facts = [];
     if (scene?.floor?.area) facts.push(`${scene.floor.area.toFixed(1)} m² of floor scanned`);
@@ -1128,10 +1149,61 @@ export class ScansView {
     this.el.room.textContent = facts.join(' · ');
   }
 
+  // Is the detector sure enough of this object for the slider "Min. confidence"?
+  isSure(object) { return object.score >= this.settings.sure - 1e-6; }
+
+  // Hides the objects below the chosen confidence: boxes (see render), list and selection
+  applySure() {
+    const { sure } = this.settings;
+    this.el.sureValue.textContent = sure ? `${Math.round(sure * 100)} %` : 'Off';
+    const objects = this.model?.scene?.objects || [];
+    const kept = new Set(objects.filter((object) => this.isSure(object)).map((object) => object.segment));
+    this.el.objectsHead.textContent = kept.size < objects.length ? `Objects (${kept.size} of ${objects.length})` : `Objects (${objects.length})`;
+    for (const button of this.el.objects.querySelectorAll('.scans-object')) {
+      button.parentElement.hidden = !kept.has(Number(button.dataset.segment));
+    }
+    if (this.selected != null && !kept.has(this.selected)) this.selectObject(null);
+  }
+
+  // The photos an object was found in, as thumbnails
+  showPhotos(object) {
+    const views = object?.views || []; // none in models analysed before there were photos
+    this.photosOf = object;
+    this.el.photos.hidden = !views.length;
+    if (!views.length) {
+      this.el.photos.querySelector('div').replaceChildren();
+      return;
+    }
+    this.el.photos.querySelector('strong').textContent = object.name;
+    this.el.photos.querySelector('header span').textContent = `${Math.round(object.score * 100)} % sure · in ${object.photos} photos`;
+    this.el.photos.querySelector('div').replaceChildren(...views.map((view, i) => {
+      const button = el('button');
+      button.type = 'button';
+      button.title = 'Show the whole photo';
+      button.append(photoCrop(this.modelUrl(), view, object.segment), el('span', '', `${Math.round(view.score * 100)} %${i ? ` · ${view.turn}° apart` : ''}`));
+      button.addEventListener('click', () => this.showPhoto(i));
+      return button;
+    }));
+  }
+
+  // One of these photos in full
+  showPhoto(i) {
+    const { views, name, segment } = this.photosOf;
+    this.photo = (i + views.length) % views.length;
+    const view = views[this.photo];
+    this.el.photoView.replaceChildren(photoFrame(this.modelUrl(), view, segment));
+    this.el.photoText.textContent = `${name} · photo ${this.photo + 1} of ${views.length} · detected as “${view.label}”, ${Math.round(view.score * 100)} % sure`;
+    this.el.photoBack.hidden = this.el.photoNext.hidden = views.length < 2;
+    if (!this.el.photoDialog.open) this.el.photoDialog.showModal();
+  }
+
+  modelUrl() { return `api/reconstruction/models/${encodeURIComponent(this.model.name)}`; }
+
   selectObject(segment) {
     this.selected = segment ?? null;
     this.boxes.select(this.selected);
     if (this.model) this.model.cloud.selected = this.selected;
+    this.showPhotos(this.model?.scene?.objects.find((object) => object.segment === this.selected));
     for (const button of this.el.objects.querySelectorAll('.scans-object')) {
       button.setAttribute('aria-pressed', String(Number(button.dataset.segment) === this.selected));
     }
@@ -1142,7 +1214,8 @@ export class ScansView {
     const { cloud } = this.model;
     const rect = this.renderer.domElement.getBoundingClientRect();
     const i = cloud.pickIndex(this.camera, e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
-    return i >= 0 && cloud.segments[i] >= FIRST_OBJECT ? cloud.segments[i] : null;
+    const object = i >= 0 && this.model.scene.objects.find((o) => o.segment === cloud.segments[i]);
+    return object && this.isSure(object) ? object.segment : null;
   }
 
   // Moves the camera towards an object: from the side it looks from now, a bit from above
@@ -1177,7 +1250,9 @@ export class ScansView {
   showPlan() {
     if (!this.model) return;
     this.pauseTour();
-    this.plan = floorPlan({ name: this.model.name, cloud: this.model.cloud, scene: this.model.scene, path: this.path });
+    const { name, cloud, scene } = this.model;
+    const sure = scene && { ...scene, objects: scene.objects.filter((object) => this.isSure(object)) };
+    this.plan = floorPlan({ name, cloud, scene: sure, path: this.path });
     if (!this.plan) return;
     this.plan.setAttribute('role', 'img');
     this.plan.setAttribute('aria-label', `Floor plan of ${this.model.name}`);
@@ -1867,6 +1942,7 @@ export class ScansView {
     const now = until ? (until.i + until.f) / (this.path.length - 1) : 1;
     this.boxes.place(this.camera, w, h, {
       shown: this.settings.boxes && this.settings.parts.objects !== false && (!this.tour || this.tour.build) && !this.measure,
+      kept: (object) => this.isSure(object),
       appeared: (object) => !until || (object.seen ?? 0) <= now,
       inside: (object) => this.cutBox.contains(object.center),
     });

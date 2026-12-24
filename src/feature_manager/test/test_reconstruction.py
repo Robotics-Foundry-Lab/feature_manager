@@ -88,6 +88,20 @@ def test_scene_analysis_belongs_to_its_cloud(store):
     assert store.list_models()[0]['scene'] is False
 
 
+def test_photos_of_objects(store):
+    upload(store, 'Kitchen', 'cloud.ply', b'ply')
+    upload(store, 'Kitchen', 'photo_0012.jpg', b'jpeg')
+    assert store.model_file('Kitchen', 'photo_0012.jpg').read_bytes() == b'jpeg'
+    for bad in ('photo_12.jpg', 'photo_0012.jpg.sh', 'photo_0012.jpg\n', '../photo_0012.jpg'):
+        with pytest.raises(ValueError):
+            store.upload_target('Kitchen', bad)
+        with pytest.raises(KeyError):
+            store.model_file('Kitchen', bad)
+    upload(store, 'Kitchen', 'cloud.ply', b'other points')  # the photos belong to the old analysis
+    with pytest.raises(KeyError):
+        store.model_file('Kitchen', 'photo_0012.jpg')
+
+
 def test_model_upload_refuses_bad_input(store):
     with pytest.raises(ValueError):
         store.upload_target('Kitchen', 'run.sh')

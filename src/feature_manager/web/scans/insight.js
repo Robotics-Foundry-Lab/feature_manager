@@ -90,15 +90,15 @@ export class ObjectBoxes {
     }
   }
 
-  // per frame. shown: draw boxes at all; until: 0..1 while the model builds up, or null
-  place(camera, width, height, { shown, appeared, inside }) {
+  // per frame. shown: draw boxes at all; kept: sure enough to be shown; until: 0..1 while the model builds up, or null
+  place(camera, width, height, { shown, kept, appeared, inside }) {
     const taken = [];
     // the selected one first, then from near to far: a label that would cover another one is left out
     const order = this.items.map((item) => ({ item, distance: item.top.distanceTo(camera.position) }))
       .sort((a, b) => (b.item.object.segment === this.selected) - (a.item.object.segment === this.selected) || a.distance - b.distance);
     for (const { item } of order) {
       const mine = item.object.segment === this.selected;
-      const visible = (shown || mine) && appeared(item.object) && inside(item.object);
+      const visible = (shown || mine) && kept(item.object) && appeared(item.object) && inside(item.object);
       item.lines.visible = visible;
       const seen = item.top.clone().project(camera);
       const x = (seen.x * 0.5 + 0.5) * width;
@@ -112,6 +112,46 @@ export class ObjectBoxes {
       item.label.style.transform = `translate(-50%, -100%) translate(${x.toFixed(1)}px, ${(y - 6).toFixed(1)}px)`;
     }
   }
+}
+
+// ------------------------------------------------------------------------------ photos
+
+// A photo with the outline of the object found in it. view: {photo, label, score, outline: polygons
+// with x, y as 0..1 of the photo}
+export function photoFrame(base, view, segment) {
+  const frame = document.createElement('div');
+  frame.className = 'scans-photo-frame';
+  frame.style.setProperty('--object', css(segmentColor(segment)));
+  const img = document.createElement('img');
+  img.alt = `Photo with ${view.label}, ${Math.round(view.score * 100)} % sure`;
+  img.src = `${base}/photo_${String(view.photo).padStart(4, '0')}.jpg`;
+  img.addEventListener('error', () => { frame.replaceChildren('Photo missing'); });
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 1 1');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  for (const line of view.outline) {
+    const polygon = document.createElementNS(NS, 'polygon');
+    polygon.setAttribute('points', line.map((p) => p.join(',')).join(' '));
+    svg.append(polygon);
+  }
+  frame.append(img, svg);
+  return frame;
+}
+
+// The part of the photo around the object, for a thumbnail
+export function photoCrop(base, view, segment) {
+  const crop = document.createElement('div');
+  crop.className = 'scans-photo-crop';
+  const frame = photoFrame(base, view, segment);
+  const [xs, ys] = [0, 1].map((k) => view.outline.flat().map((p) => p[k]));
+  const [x0, x1, y0, y1] = xs.length ? [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)] : [0, 1, 0, 1];
+  const part = Math.min(1, Math.max(0.2, 1.5 * Math.max(x1 - x0, y1 - y0)));
+  const start = (a, b) => Math.min(1 - part, Math.max(0, (a + b - part) / 2));
+  const percent = (v) => `${(100 * v / part).toFixed(2)}%`;
+  Object.assign(frame.style, { width: percent(1), height: percent(1), left: percent(-start(x0, x1)), top: percent(-start(y0, y1)) });
+  crop.append(frame);
+  return crop;
 }
 
 // ------------------------------------------------------------------------------ cutting box
