@@ -1,5 +1,5 @@
-// 3D Scans tab: lists the recordings of Environment Recording and the models built from
-// them on a PC (env_reconstruction/host), and shows a model to orbit around or fly through.
+// 3D Scans tab: lists the models built on a PC (env_reconstruction/host) from the recordings of
+// Environment Recording, and shows a model to orbit around or fly through.
 // Models are point clouds (NVBLOX dots, cloud.ply, see points.js). They are drawn with three.js r180,
 // scoped to this folder in the import map of index.html; the 3D Map tab keeps its own three.js.
 //
@@ -28,7 +28,7 @@ const GRAB_PX = { mouse: 12, touch: 24 }; // a press this close to a corner grab
 const EDGE_PX = { mouse: 8, touch: 18 };  // and this close to an edge of a closed polygon, the edge
 const FLAT_WARN = 0.05;     // area: corners further off their common plane than this (m) are noted
 const DEFAULTS = {
-  parts: {}, boxes: true, sure: 0, list: true, mode: 'orbit', cut: null, below: null, path: true, dock: true, color: 'photo', size: 1.5, shading: 1, detail: 1, speed: 0.5,
+  boxes: true, sure: 0, list: true, mode: 'orbit', cut: null, below: null, path: true, dock: true, color: 'photo', size: 1.5, shading: 1, detail: 1, speed: 0.5,
 };
 
 function loadSettings() {
@@ -258,7 +258,7 @@ export class ScansView {
   constructor(root) {
     this.root = root;
     this.settings = { ...DEFAULTS, ...loadSettings() };
-    this.data = { recordings: [], models: [] };
+    this.data = { models: [] };
     this.running = false;
     this.model = null;      // {name, meta, info, object, cloud, scene (analysis of the PC) or null}
     this.selected = null;   // segment of the selected object
@@ -281,12 +281,12 @@ export class ScansView {
     this.el = {
       canvas: $('.scans-canvas'), overlay: $('.scans-overlay'), overlayTitle: $('.scans-overlay strong'),
       overlayText: $('.scans-overlay p'), panel: $('.scans-panel'), panelToggle: $('.scans-panel .panel-toggle'),
-      models: $('.scans-models'), recordings: $('.scans-recordings'), recState: $('.scans-rec-state'),
+      models: $('.scans-models'),
       message: $('.scans-message'), progress: $('.scans-progress'), progressText: $('.scans-progress span'),
       progressBar: $('.scans-progress i'), modes: this.root.querySelectorAll('.scans-mode button'),
       play: $('.scans-play'), build: $('.scans-build'), cutBox: $('.scans-cutbox'), plan: $('.scans-plan-open'),
       planDialog: $('.scans-plan'), planSave: $('.scans-plan-save'), planView: $('.scans-plan-view'),
-      parts: this.root.querySelectorAll('.scans-parts button'), showBoxes: $('.scans-show-boxes'),
+      showBoxes: $('.scans-show-boxes'),
       sure: $('.scans-sure'), sureValue: $('.scans-sure-value'), photos: $('.scans-photos'), photoDialog: $('.scans-photo'),
       photoView: $('.scans-photo-view'), photoText: $('.scans-photo-text'), photoOutline: $('.scans-photo-outline'),
       photoBack: $('.scans-photo-back'), photoNext: $('.scans-photo-next'),
@@ -423,13 +423,6 @@ export class ScansView {
       if (e.target === this.el.planDialog || e.target.closest('.scans-plan-close')) this.el.planDialog.close();
     });
     this.el.planSave.addEventListener('click', () => this.savePlan());
-    for (const btn of this.el.parts) {
-      btn.addEventListener('click', () => {
-        this.settings.parts = { ...this.settings.parts, [btn.dataset.part]: this.settings.parts[btn.dataset.part] === false };
-        this.saveSettings();
-        this.applyLook();
-      });
-    }
     this.el.showBoxes.checked = this.settings.boxes;
     this.el.showBoxes.addEventListener('change', () => {
       this.settings.boxes = this.el.showBoxes.checked;
@@ -901,7 +894,7 @@ export class ScansView {
   }
 
   renderLists() {
-    const { models, recordings } = this.data;
+    const { models } = this.data;
     const items = models.map((m) => {
       const li = el('li', 'maps-item scans-item');
       li.dataset.active = String(this.model?.name === m.name || this.loading === m.name);
@@ -936,66 +929,6 @@ export class ScansView {
       items.push(el('li', 'maps-empty', 'No models yet. Record a scan with Environment Recording, then build it on a PC with an NVIDIA GPU (below).'));
     }
     this.el.models.replaceChildren(...items);
-
-    this.el.recState.textContent = this.data.recording
-      ? 'Environment Recording is recording.'
-      : `Start Environment Recording on the Features tab to record.${this.data.disk_free != null ? ` ${formatBytes(this.data.disk_free)} free on the robot.` : ''}`;
-    this.el.recState.dataset.tone = this.data.recording ? 'active' : '';
-    const recs = recordings.map((r) => {
-      const li = el('li', 'scans-rec');
-      const head = el('div', 'scans-rec-head');
-      head.append(el('strong', '', r.id));
-      const badge = el('span', 'scans-badge', { recording: 'recording', complete: '', incomplete: 'not closed' }[r.state]);
-      badge.dataset.state = r.state;
-      if (badge.textContent) head.append(badge);
-      li.append(head);
-      const color = r.messages?.['/camera0/color/image_raw/compressed'];
-      const facts = [formatDuration(r.duration), formatBytes(r.size), color != null ? `${color} images` : null,
-        r.color_profile ? r.color_profile.replace(/x(\d+)$/, ' @ $1 fps') : null];
-      li.append(el('span', 'scans-rec-facts', facts.filter(Boolean).join(' · ')));
-      if (r.models?.length) li.append(el('span', 'scans-rec-facts', `Models: ${r.models.join(', ')}`));
-      const row = el('div', 'maps-actions');
-      const copy = el('button', 'btn wide', 'Copy build command'); // for the PC, not for a phone
-      copy.type = 'button';
-      copy.disabled = r.state === 'recording';
-      copy.addEventListener('click', () => this.copyCommand(r.id, copy));
-      const del = el('button', 'btn danger', 'Delete');
-      del.type = 'button';
-      del.disabled = r.state === 'recording';
-      del.addEventListener('click', () => this.deleteRecording(r.id));
-      row.append(copy, del);
-      li.append(row);
-      return li;
-    });
-    if (!recs.length) recs.push(el('li', 'maps-empty', 'No recordings yet.'));
-    this.el.recordings.replaceChildren(...recs);
-  }
-
-  buildCommand(recId) {
-    return `./envrec.sh build --robot ${window.location.host} --recording ${recId}`;
-  }
-
-  async copyCommand(recId, button) {
-    const text = this.buildCommand(recId);
-    try {
-      await navigator.clipboard.writeText(text);
-      button.textContent = 'Copied';
-    } catch {
-      // http pages may not use the clipboard API: show it to copy by hand
-      window.prompt('Run this on the PC in env_reconstruction_host:', text);
-    }
-    setTimeout(() => { button.textContent = 'Copy build command'; }, 1500);
-  }
-
-  async deleteRecording(id) {
-    if (!window.confirm(`Delete the recording ${id}? The models built from it stay.`)) return;
-    try {
-      await api(`api/reconstruction/recordings/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      this.message(`Recording ${id} deleted.`, 'ok');
-    } catch (err) {
-      this.message(err.message, 'bad');
-    }
-    this.refresh();
   }
 
   async deleteModel(name) {
@@ -1416,9 +1349,7 @@ export class ScansView {
     this.el.detailValue.textContent = `${Math.round(s.detail * 100)} %`;
     this.edl.strength = s.shading;
     const cloud = this.model?.cloud;
-    for (const btn of this.el.parts) btn.setAttribute('aria-pressed', String(s.parts[btn.dataset.part] !== false));
     if (cloud) {
-      cloud.setParts(this.model.scene ? s.parts : {});
       cloud.size = voxel * s.size;
       cloud.mode = s.color === 'parts' && !this.model.scene ? 'photo' : s.color;
       cloud.setShown(s.detail);
@@ -1975,7 +1906,7 @@ export class ScansView {
     const until = this.tour?.build && this.tourS < this.pathLength ? this.pathAt(this.tourS) : null;
     const now = until ? (until.i + until.f) / (this.path.length - 1) : 1;
     this.boxes.place(this.camera, w, h, {
-      shown: this.settings.boxes && this.settings.parts.objects !== false && (!this.tour || this.tour.build) && !this.measure,
+      shown: this.settings.boxes && (!this.tour || this.tour.build) && !this.measure,
       kept: (object) => this.isSure(object),
       appeared: (object) => !until || (object.seen ?? 0) <= now,
       inside: (object) => this.cutBox.contains(object.center),

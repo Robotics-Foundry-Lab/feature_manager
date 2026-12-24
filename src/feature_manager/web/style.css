@@ -1247,15 +1247,6 @@ a.btn { text-decoration: none; }
 .scans-item .maps-actions { grid-column: 2; }
 .scans-thumb { width: 56px; height: 56px; grid-row: span 1; object-fit: cover; image-rendering: auto;
   background: linear-gradient(135deg, var(--surface-3), var(--surface)); }
-.scans-rec-state { font-size: 12.5px; color: var(--muted); }
-.scans-rec-state[data-tone="active"] { color: var(--ok); font-weight: 600; }
-.scans-recordings { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.scans-rec { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--surface-2); }
-.scans-rec-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.scans-rec-head strong { font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
-.scans-rec-facts { color: var(--muted); font-size: 12px; }
-.scans-badge { padding: 0 6px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--warn-bg); color: var(--warn); }
-.scans-badge[data-state="recording"] { background: var(--bad-bg); color: var(--bad); }
 .scans-help { font-size: 12.5px; color: var(--muted); }
 .scans-help summary { cursor: pointer; color: var(--text); font-weight: 600; }
 .scans-help p { margin: 8px 0 4px; }
@@ -1309,10 +1300,6 @@ a.btn { text-decoration: none; }
 .scans-object-label[hidden] { display: none; }
 .scans-canvas[data-handle="over"] canvas { cursor: grab; }
 .scans-canvas[data-handle="drag"] canvas { cursor: grabbing; }
-.scans-parts { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
-.scans-parts button { font: inherit; font-size: 12px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border);
-  background: none; color: var(--muted); cursor: pointer; text-decoration: line-through; }
-.scans-parts button[aria-pressed="true"] { background: var(--surface); color: var(--text); text-decoration: none; }
 .scans-found { display: flex; flex-direction: column; gap: 8px; }
 .scans-room { font-size: 12.5px; color: var(--muted); margin: 0; }
 .scans-room:empty { display: none; }
@@ -1434,11 +1421,10 @@ a.btn { text-decoration: none; }
   .scans-view:not([data-loaded="true"]) .scans-panel label.scans-model-only { display: none; }
   .scans-panel label.range input { order: 1; }
   .scans-panel label.range output { order: 2; text-align: right; font-size: 12px; }
-  .scans-info, .scans-help, .scans-rec-state:not([data-tone="active"]), .scans-item .maps-text span + span { display: none; }
+  .scans-info, .scans-help, .scans-item .maps-text span + span { display: none; }
   .scans-item { grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; }
   .scans-item .maps-actions { grid-column: 3; }
   .scans-item .maps-text strong { white-space: normal; }
   .scans-item .maps-actions { flex-wrap: nowrap; }
   .scans-thumb { width: 40px; height: 40px; }
-  .scans-rec { padding: 6px 8px; }
 }

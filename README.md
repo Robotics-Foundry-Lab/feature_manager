@@ -54,16 +54,16 @@ stops and restarts them, with selectable options, from a web UI and over ROS top
   (`.posegraph`, `.data`) plus a map_server image (`.png`, `.yaml`), see
   [`maps.py`](src/feature_manager/feature_manager/maps.py). Loading stops a running goal; goals
   and trajectories are in the coordinates of the map that is loaded.
-* **3D Scans:** recordings of *Environment Recording* and the 3D point clouds (NVBLOX dots
-  coloured from the photos) a PC with an NVIDIA GPU builds from them, see
-  [`env_reconstruction/README.md`](../env_reconstruction/README.md). The tab lists both and shows
+* **3D Scans:** the 3D point clouds (NVBLOX dots coloured from the photos) that a PC with an NVIDIA
+  GPU builds from the recordings of *Environment Recording*, see
+  [`env_reconstruction/README.md`](../env_reconstruction/README.md). The tab lists them and shows
   a model ([`web/scans/points.js`](src/feature_manager/web/scans/points.js): round dots with
   Eye-Dome Lighting): orbit, fly with W A S D, top view, replay the camera path, build the
   model up as the robot saw it, colour by photo, height or part, dot size, hide above / below a height, measure
-  distances (also along waypoints) and areas, cut it open with a box, screenshot, download the PLY. It also gives the
-  command that builds a recording on the PC. If the PC also analysed the scan (`scene.json` and
+  distances (also along waypoints) and areas, cut it open with a box, screenshot, download the PLY. The
+  recordings are managed on the PC (`./envrec.sh gui`), the tab gives the commands to set it up. If the PC also analysed the scan (`scene.json` and
   `points.bin` of the model), it shows the objects found with 3D boxes
-  ([`insight.js`](src/feature_manager/web/scans/insight.js)), hides floor, walls or ceiling, and
+  ([`insight.js`](src/feature_manager/web/scans/insight.js)) and
   names walls and objects on the floor plan. Objects of one kind are
   folded into one row of the list. A selected object shows up to three photos it was found
   in (`photo_*.jpg`), and *Min. confidence* hides the objects the detector was less sure of. The PC talks to

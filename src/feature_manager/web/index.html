@@ -314,15 +314,6 @@
           <label class="range scans-model-only">Hide below <output class="scans-below-value"></output>
             <input type="range" class="scans-below" aria-label="Hide the model below this height">
           </label>
-          <div class="scans-row scans-scene-only">Show
-            <div class="scans-parts" role="group" aria-label="Parts of the model to show">
-              <button type="button" data-part="floor">Floor</button>
-              <button type="button" data-part="wall">Walls</button>
-              <button type="button" data-part="ceiling" title="Ceiling and sloped roof">Ceiling</button>
-              <button type="button" data-part="objects">Objects</button>
-              <button type="button" data-part="other" title="Everything that was not identified">Rest</button>
-            </div>
-          </div>
           <label class="check scans-scene-only"><input type="checkbox" class="scans-show-boxes"> Show object boxes</label>
           <label class="range scans-scene-only" title="Hide objects the detector was less sure of: boxes, list and floor plan">Min. confidence <output class="scans-sure-value"></output>
             <input type="range" class="scans-sure" min="0" max="0.95" step="0.05" aria-label="Hide objects with a lower confidence">
@@ -339,19 +330,14 @@
         <p class="maps-message scans-message" aria-live="polite"></p>
         <h3 class="scans-h">Models</h3>
         <ul class="maps-list scans-models"></ul>
-        <h3 class="scans-h">Recordings</h3>
-        <p class="scans-rec-state"></p>
-        <ul class="scans-recordings"></ul>
         <details class="scans-help">
           <summary>Build a model on a PC</summary>
           <p>Needs Linux (or Windows with WSL 2), Docker and an NVIDIA GPU with the NVIDIA
             Container Toolkit. Once, in a terminal on the PC:</p>
           <code data-template="curl -L http://{robot}/api/reconstruction/pipeline.tar.gz | tar xz &amp;&amp; cd env_reconstruction_host &amp;&amp; ./envrec.sh setup"></code>
-          <p>Then for a recording (<em>Copy build command</em> above):</p>
-          <code data-template="./envrec.sh build --robot {robot} --recording RECORDING_ID"></code>
-          <p>It downloads the recording, fuses the depth images with NVBLOX on the GPU along the
-            loop closed SLAM path (a few minutes), colours the dots from the photos and uploads
-            the point cloud here.</p>
+          <p>Then open the page that lists the recordings on this robot, builds a model from one,
+            finds the objects and uploads the result here:</p>
+          <code data-template="./envrec.sh gui --robot {robot}"></code>
         </details>
       </div>
     </aside>
