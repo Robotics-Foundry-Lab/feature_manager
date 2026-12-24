@@ -7,7 +7,8 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { CutBox, ObjectBoxes, css, floorPlan, groupObjects, photoCrop, photoFrame, robotMarker, sizeText } from './insight.js';
+import { CutBox, ObjectBoxes, css, groupObjects, photoCrop, photoFrame, robotMarker, sizeText } from './insight.js';
+import { drawPlan, outline } from './plan.js';
 import { EdlPass, PointCloud, parsePly, parseSegments, segmentColor, shuffle } from './points.js';
 
 const SETTINGS_KEY = 'feature-manager.scans';
@@ -285,7 +286,7 @@ export class ScansView {
       message: $('.scans-message'), progress: $('.scans-progress'), progressText: $('.scans-progress span'),
       progressBar: $('.scans-progress i'), modes: this.root.querySelectorAll('.scans-mode button'),
       play: $('.scans-play'), build: $('.scans-build'), cutBox: $('.scans-cutbox'), plan: $('.scans-plan-open'),
-      planDialog: $('.scans-plan'), planSave: $('.scans-plan-save'), planView: $('.scans-plan-view'),
+      planDialog: $('.scans-plan'), planSave: $('.scans-plan-save'), planView: $('.scans-plan-view'), planObjects: $('.scans-plan-objects'),
       showBoxes: $('.scans-show-boxes'),
       sure: $('.scans-sure'), sureValue: $('.scans-sure-value'), photos: $('.scans-photos'), photoDialog: $('.scans-photo'),
       photoView: $('.scans-photo-view'), photoText: $('.scans-photo-text'), photoOutline: $('.scans-photo-outline'),
@@ -423,6 +424,7 @@ export class ScansView {
       if (e.target === this.el.planDialog || e.target.closest('.scans-plan-close')) this.el.planDialog.close();
     });
     this.el.planSave.addEventListener('click', () => this.savePlan());
+    this.el.planObjects.addEventListener('change', () => this.drawPlan());
     this.el.showBoxes.checked = this.settings.boxes;
     this.el.showBoxes.addEventListener('change', () => {
       this.settings.boxes = this.el.showBoxes.checked;
@@ -1217,15 +1219,23 @@ export class ScansView {
   showPlan() {
     if (!this.model) return;
     this.pauseTour();
-    const { name, cloud, scene } = this.model;
+    const { cloud, scene } = this.model;
+    this.model.plan ??= outline(cloud.positions, this.path.map(({ pos }) => [pos.x, pos.y]), scene?.floor?.z || 0);
+    this.el.planObjects.closest('label').hidden = !this.model.plan || !scene?.objects.length;
+    this.el.planSave.hidden = !this.model.plan;
+    if (this.model.plan) this.drawPlan();
+    else this.el.planView.textContent = 'No floor plan: the scan shows too little of the walls between 1.0 and 1.5 m height.';
+    this.el.planView.classList.remove('scans-plan-zoomed');
+    this.el.planDialog.showModal();
+  }
+
+  drawPlan() {
+    const { name, scene, plan } = this.model;
     const sure = scene && { ...scene, objects: scene.objects.filter((object) => this.isSure(object)) };
-    this.plan = floorPlan({ name, cloud, scene: sure, path: this.path });
-    if (!this.plan) return;
+    this.plan = drawPlan({ name, plan, scene: sure, objects: this.el.planObjects.checked });
     this.plan.setAttribute('role', 'img');
     this.plan.setAttribute('aria-label', `Floor plan of ${this.model.name}`);
-    this.el.planView.classList.remove('scans-plan-zoomed');
     this.el.planView.replaceChildren(this.plan);
-    this.el.planDialog.showModal();
   }
 
   savePlan() {

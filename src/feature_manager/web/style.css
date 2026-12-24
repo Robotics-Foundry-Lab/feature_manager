@@ -1325,7 +1325,7 @@ a.btn { text-decoration: none; }
 .scans-plan-view { max-height: calc(100vh - 120px); overflow: auto; }
 .scans-plan-view canvas { cursor: zoom-in; }
 .scans-plan-zoomed canvas { width: max(850px, 90vw); max-width: none; max-height: none; cursor: zoom-out; }
-.scans-plan-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.scans-plan-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 10px; }
 /* the photos the selected object was found in, with its outline */
 .scans-photos { width: 380px; max-width: 100%; padding: 8px 10px 10px; border-radius: var(--radius); border: 1px solid var(--border);
   background: var(--panel-bg); backdrop-filter: blur(10px); box-shadow: var(--shadow); font-size: 12.5px; }

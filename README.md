@@ -63,8 +63,9 @@ stops and restarts them, with selectable options, from a web UI and over ROS top
   distances (also along waypoints) and areas, cut it open with a box, screenshot, download the PLY. The
   recordings are managed on the PC (`./envrec.sh gui`), the tab gives the commands to set it up. If the PC also analysed the scan (`scene.json` and
   `points.bin` of the model), it shows the objects found with 3D boxes
-  ([`insight.js`](src/feature_manager/web/scans/insight.js)) and
-  names walls and objects on the floor plan. Objects of one kind are
+  ([`insight.js`](src/feature_manager/web/scans/insight.js)). The
+  floor plan ([`plan.js`](src/feature_manager/web/scans/plan.js)) is computed in the browser from a slice of the
+  dots. Objects of one kind are
   folded into one row of the list. A selected object shows up to three photos it was found
   in (`photo_*.jpg`), and *Min. confidence* hides the objects the detector was less sure of. The PC talks to
   `/api/reconstruction` ([`reconstruction.py`](src/feature_manager/feature_manager/reconstruction.py)):

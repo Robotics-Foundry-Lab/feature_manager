@@ -351,7 +351,7 @@
         <button type="button" class="btn scans-top">Top<span class="wide"> view</span></button>
         <button type="button" class="btn scans-reset">Reset<span class="wide"> view</span></button>
         <button type="button" class="btn scans-cutbox" aria-pressed="false" title="Cut the model open with a box">Cut<span class="wide"> box</span></button>
-        <button type="button" class="btn scans-plan-open" title="Floor plan with walls, objects and sizes"><span class="wide">Floor plan</span><span class="narrow">Plan</span></button>
+        <button type="button" class="btn scans-plan-open" title="Floor plan with walls and their lengths"><span class="wide">Floor plan</span><span class="narrow">Plan</span></button>
         <button type="button" class="btn scans-shot" title="Save the view as PNG" aria-label="Screenshot"><svg class="icon narrow" aria-hidden="true"><use href="#i-camera"/></svg><span class="wide">Screenshot</span></button>
         <label class="scans-speed" title="Speed in Fly mode (W A S D, Shift 4×) and of the camera path replay. The mouse wheel changes it while flying or replaying."><span class="wide">Speed</span>
           <input type="range" class="scans-speed-input" aria-label="Speed for flying and replaying">
@@ -369,6 +369,7 @@
     <dialog class="scans-plan" aria-label="Floor plan">
       <div class="scans-plan-view"></div>
       <div class="scans-plan-actions">
+        <label class="check"><input type="checkbox" class="scans-plan-objects"> Objects</label>
         <button type="button" class="btn primary scans-plan-save">Save as PNG</button>
         <button type="button" class="btn scans-plan-close">Close</button>
       </div>
