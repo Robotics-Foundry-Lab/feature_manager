@@ -63,22 +63,18 @@ def test_recording_file_stays_inside(store):
 
 
 def test_model_upload_lists_only_complete_models(store):
-    upload(store, 'Kitchen', 'scene.ply', b'ply')
+    upload(store, 'Kitchen', 'cloud.ply', b'ply')
     assert store.list_models() == []  # no meta.json yet
     upload(store, 'Kitchen', 'meta.json', json.dumps({'recording': '0001_20261222-100000',
-                                                      'splats': 5, 'path': [[0] * 6]}).encode())
+                                                      'points': 5, 'path': [[0] * 6]}).encode())
     models = store.list_models()
     assert [m['name'] for m in models] == ['Kitchen']
-    assert models[0]['file'] == 'scene.ply' and models[0]['kind'] == 'splats'
+    assert models[0]['file'] == 'cloud.ply' and models[0]['size'] == 3
     assert 'path' not in models[0]
     assert store.list_recordings()[1]['models'] == ['Kitchen']
-    # a newer upload replaces the old file: splats of an old build by the point cloud
-    upload(store, 'Kitchen', 'scene.sog', b'sog')
-    assert store.list_models()[0]['file'] == 'scene.sog'
-    assert not (store.models / 'Kitchen' / 'scene.ply').exists()
-    upload(store, 'Kitchen', 'cloud.ply', b'ply')
-    assert [(m['file'], m['kind']) for m in store.list_models()] == [('cloud.ply', 'points')]
-    assert not (store.models / 'Kitchen' / 'scene.sog').exists()
+    # a newer upload replaces the old file
+    upload(store, 'Kitchen', 'cloud.ply', b'newer')
+    assert [m['size'] for m in store.list_models()] == [5]
 
 
 def test_model_upload_refuses_bad_input(store):
@@ -94,7 +90,7 @@ def test_model_upload_refuses_bad_input(store):
 
 
 def test_rename_and_delete_model(store):
-    upload(store, 'Kitchen', 'scene.sog', b'sog')
+    upload(store, 'Kitchen', 'cloud.ply', b'ply')
     upload(store, 'Kitchen', 'meta.json', b'{"name": "Kitchen"}')
     store.rename_model('Kitchen', 'Living room')
     assert [m['name'] for m in store.list_models()] == ['Living room']

@@ -1,8 +1,7 @@
-// 3D Scans tab: lists the recordings of Environment Reconstruction and the models built from
+// 3D Scans tab: lists the recordings of Environment Recording and the models built from
 // them on a PC (env_reconstruction/host), and shows a model to orbit around or fly through.
-// Models are point clouds (NVBLOX dots, cloud.ply, see points.js); older ones are Gaussian splats
-// drawn by Spark (sparkjs.dev), loaded only for those. Both run on three.js r180, scoped to this
-// folder in the import map of index.html; the 3D Map tab keeps its own three.js.
+// Models are point clouds (NVBLOX dots, cloud.ply, see points.js). They are drawn with three.js r180,
+// scoped to this folder in the import map of index.html; the 3D Map tab keeps its own three.js.
 //
 // Models are in the robot's map frame (x forward, y left, z up, metres), like the 3D Map tab.
 
@@ -19,16 +18,16 @@ const LOOK_SPEED = 0.0035;  // rad per pixel
 const UP = new THREE.Vector3(0, 0, 1);
 const BACKGROUND = 0x0d1014;
 const MEASURE_COLOR = 0xffc94d;
-const CLICK_PX = 5;         // a press that moves less than this is a click, not a drag
+// a press that moves less than this is a click, not a drag; a finger is never quite still
+const CLICK_PX = { mouse: 5, touch: 12 };
+const LONG_PRESS_MS = 500;
+const CLOSE_PX = 14;        // area: a click this close to the first corner closes the polygon
+const GRAB_PX = { mouse: 12, touch: 24 }; // a press this close to a corner grabs it
+const EDGE_PX = { mouse: 8, touch: 18 };  // and this close to an edge of a closed polygon, the edge
+const FLAT_WARN = 0.05;     // area: corners further off their common plane than this (m) are noted
 const DEFAULTS = {
   mode: 'orbit', cut: null, below: null, path: true, dock: true, color: 'photo', size: 1.5, shading: 1, detail: 1, speed: 0.5,
 };
-
-let sparkLib = null; // Spark, imported when the first splat model is shown
-async function spark() {
-  if (!sparkLib) sparkLib = await import('../vendor/spark/spark.module.min.js');
-  return sparkLib;
-}
 
 function loadSettings() {
   try { return JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}; } catch { return {}; }
@@ -53,8 +52,57 @@ function formatDate(value) {
   return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+const pointer = (e) => (e.pointerType === 'touch' ? 'touch' : 'mouse');
+const TOUCH = window.matchMedia('(pointer: coarse)');
+// Small screens get short texts; the same condition as in style.css (.wide, .narrow)
+const PHONE = window.matchMedia('(max-width: 640px), (pointer: coarse) and (max-height: 500px)');
+
 function formatMetres(m) {
   return Math.abs(m) < 1 ? `${Math.round(m * 100)} cm` : `${m.toFixed(2)} m`;
+}
+
+function formatArea(a) {
+  return `${a.toFixed(a < 10 ? 2 : 1)}\u00a0m²`; // no line break before the unit
+}
+
+function pathLength(points) {
+  return points.slice(1).reduce((sum, p, i) => sum + p.distanceTo(points[i]), 0);
+}
+
+// Area of a closed polygon in 3D: the vector area (Newell) gives the area in the polygon's own
+// plane, whatever its tilt; the floor plan is the same polygon projected onto z = const.
+function polygonFacts(points) {
+  const n = new THREE.Vector3();
+  const cross = new THREE.Vector3();
+  let floor = 0;
+  let perimeter = 0;
+  const centroid = new THREE.Vector3();
+  points.forEach((a, i) => {
+    const b = points[(i + 1) % points.length];
+    n.add(cross.crossVectors(a, b));
+    floor += a.x * b.y - b.x * a.y;
+    perimeter += a.distanceTo(b);
+    centroid.add(a);
+  });
+  centroid.divideScalar(points.length);
+  const area = n.length() / 2;
+  const normal = area > 1e-9 ? n.clone().normalize() : new THREE.Vector3(0, 0, 1);
+  // how far the corners are off the plane through their centroid
+  const offPlane = Math.max(...points.map((p) => Math.abs(p.clone().sub(centroid).dot(normal))));
+  return { area, floor: Math.abs(floor) / 2, perimeter, centroid, normal, offPlane };
+}
+
+// Triangles for the fill: the polygon laid flat in its own plane, then triangulated (also concave)
+function polygonGeometry(points, normal) {
+  const u = new THREE.Vector3(1, 0, 0);
+  if (Math.abs(normal.dot(u)) > 0.9) u.set(0, 1, 0);
+  u.sub(normal.clone().multiplyScalar(normal.dot(u))).normalize();
+  const v = new THREE.Vector3().crossVectors(normal, u);
+  const flat = points.map((p) => new THREE.Vector2(p.dot(u), p.dot(v)));
+  const triangles = THREE.ShapeUtils.triangulateShape(flat, []);
+  const geometry = new THREE.BufferGeometry().setFromPoints(points);
+  geometry.setIndex(triangles.flat());
+  return geometry;
 }
 
 function el(tag, cls, text) {
@@ -74,7 +122,8 @@ async function api(path, init) {
   return res;
 }
 
-// Some browsers/drivers only give a context with conservative settings. Spark wants no MSAA.
+// Some browsers/drivers only give a context with conservative settings. No MSAA: the shading pass draws into
+// its own target.
 function createRenderer() {
   for (const options of [{ antialias: false }, { antialias: false, powerPreference: 'low-power' }]) {
     try {
@@ -209,10 +258,15 @@ export class ScansView {
     this.settings = { ...DEFAULTS, ...loadSettings() };
     this.data = { recordings: [], models: [] };
     this.running = false;
-    this.model = null;      // {name, kind, meta, info, object, cloud (points) or mesh (splats)}
+    this.model = null;      // {name, meta, info, object, cloud}
     this.loading = null;    // name being loaded
     this.tour = null;
-    this.measure = null;    // {points: [Vector3]} while measuring
+    // while measuring: {kind: 'distance' | 'area', shapes, active}. A shape is {points: [Vector3],
+    // closed}: one for a distance, any number of areas of which at most the last is still open
+    this.measure = null;
+    this.waypoints = false; // checkbox of the distance tool: any number of points instead of two
+    this.savedAreas = [];   // finished areas while the area tool is off
+    this.labels = [];       // {el, at} per value shown on the model
   }
 
   saveSettings() {
@@ -234,8 +288,8 @@ export class ScansView {
       size: $('.scans-size'), sizeValue: $('.scans-size-value'), shading: $('.scans-shading'),
       shadingValue: $('.scans-shading-value'), detail: $('.scans-detail'), detailValue: $('.scans-detail-value'),
       colors: this.root.querySelectorAll('.scans-color button'), info: $('.scans-info'),
-      top: $('.scans-top'), measure: $('.scans-measure'), shot: $('.scans-shot'),
-      label: $('.scans-measure-label'), legend: $('.scans-legend'),
+      top: $('.scans-top'), measure: $('.scans-measure'), area: $('.scans-area'), waypoints: $('.scans-waypoints'), clear: $('.scans-clear'), undo: $('.scans-undo'), remove: $('.scans-remove'), menu: $('.scans-menu'), shot: $('.scans-shot'),
+      labels: $('.scans-measure-labels'), measureValue: $('.scans-measure-value'), measureHint: $('.scans-measure-hint'), legend: $('.scans-legend'),
       speed: $('.scans-speed-input'), speedValue: $('.scans-speed-value'),
       dock: $('.scans-dock'), dockToggle: $('.scans-dock-toggle'),
     };
@@ -252,7 +306,6 @@ export class ScansView {
     this.camera.position.set(-4, -4, 3);
     this.edl = new EdlPass(this.renderer);
     this.edl.background = BACKGROUND;
-    this.spark = null;
 
     this.grid = new THREE.GridHelper(40, 40, 0x3a414c, 0x22272f);
     this.grid.rotation.x = Math.PI / 2;
@@ -260,7 +313,6 @@ export class ScansView {
     this.grid.material.opacity = 0.5;
     this.scene.add(this.grid);
     this.pathLine = null;
-    this.cutEdit = null; // splats: Spark edit that fades out everything above the cut height
 
     this.measureGroup = new THREE.Group();
     this.overlay.add(this.measureGroup);
@@ -330,9 +382,22 @@ export class ScansView {
     });
     this.setDockOpen(this.settings.dock);
     this.el.top.addEventListener('click', () => this.topView());
-    this.el.measure.addEventListener('click', () => (this.measure ? this.stopMeasure() : this.startMeasure()));
+    for (const [button, kind] of [[this.el.measure, 'distance'], [this.el.area, 'area']]) {
+      button.addEventListener('click', () => (this.measure?.kind === kind ? this.stopMeasure() : this.startMeasure(kind)));
+    }
+    this.el.clear.addEventListener('click', () => this.resetMeasure());
+    const waypoints = this.el.waypoints.querySelector('input');
+    waypoints.checked = this.waypoints; // some browsers restore it on reload
+    waypoints.addEventListener('change', () => {
+      this.waypoints = waypoints.checked;
+      this.updateMeasure();
+    });
+    this.el.undo.addEventListener('click', () => this.undoPoint());
+    this.el.remove.addEventListener('click', () => this.deleteShape(this.measure.active));
     this.el.shot.addEventListener('click', () => { this.wantShot = true; });
     this.listenForClicks();
+    this.listenForCorners();
+    this.listenForMenu();
 
     const host = window.location.host || 'ROBOT:8080';
     for (const code of this.el.help.querySelectorAll('code[data-template]')) {
@@ -341,7 +406,7 @@ export class ScansView {
 
     this.setMode(this.settings.mode);
     this.applyLook();
-    this.setKind(null);
+    this.setLoaded(false);
     new ResizeObserver(() => this.resize()).observe(this.el.canvas);
     this.resize();
   }
@@ -351,29 +416,348 @@ export class ScansView {
     const dom = this.renderer.domElement;
     let down = null;
     dom.addEventListener('pointerdown', (e) => {
-      down = e.isPrimary ? { x: e.clientX, y: e.clientY } : null;
+      down = e.isPrimary && e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
     });
     dom.addEventListener('pointerup', (e) => {
       if (!down || !e.isPrimary) return;
       const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
       down = null;
-      if (moved < CLICK_PX && this.measure) this.addMeasurePoint(this.pickAt(e));
+      if (moved < CLICK_PX[pointer(e)] && this.measure && !this.longPressed) this.addMeasurePoint(this.pickAt(e), e);
     });
     dom.addEventListener('dblclick', (e) => {
-      if (this.measure) return;
+      if (this.measure) {
+        if (this.measure.kind === 'area') this.closePolygon();
+        return;
+      }
       const p = this.pickAt(e);
       if (p) this.focusOn(p);
     });
     window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && this.measure && this.running) this.stopMeasure();
+      if (!this.measure || !this.running || e.target.closest?.('input:not([type="checkbox"]), textarea, select')) return;
+      if (!this.el.menu.hidden) {
+        if (e.key === 'Escape') this.closeMenu();
+        return; // the other keys belong to the menu
+      }
+      if (e.key === 'Delete') this.deleteShape(this.measure.active);
+      // Esc removes the unfinished or selected shape; with none left it leaves the tool
+      else if (e.key === 'Escape') this.measure.shapes.length ? this.deleteShape(this.measure.active) : this.stopMeasure();
+      else if (this.measure.kind === 'area' && e.key === 'Enter') {
+        e.preventDefault(); // the Area button may still have the focus: Enter would press it
+        this.closePolygon();
+      } else if (e.key === 'Backspace' && this.growingShape()) {
+        e.preventDefault();
+        this.undoPoint();
+      }
     });
   }
 
-  // Shows the settings that apply to the model: point clouds have more than splats
-  setKind(kind) {
-    this.root.dataset.kind = kind || '';
-    this.el.measure.disabled = kind !== 'points';
-    if (kind !== 'points') this.stopMeasure();
+  // Corners of a measurement can be dragged over the model. Caught on the way down to the canvas,
+  // so that the camera controls don't turn the view meanwhile.
+  listenForCorners() {
+    const box = this.el.canvas;
+    const dom = this.renderer.domElement;
+    // {m, shape, i, id, x, y: where it was pressed, dx, dy: from there to the corner, insert, moved, last}
+    let drag = null;
+    const alive = () => this.measure === drag.m && drag.m.shapes.includes(drag.shape);
+    // pressed on an edge: once it moves (on an area also when let go) the edge gets a corner there
+    const insert = () => {
+      if (!drag.insert || !alive()) return;
+      drag.shape.points.splice(drag.i, 0, drag.insert);
+      drag.insert = null;
+      this.updateMeasure();
+    };
+    const move = () => {
+      if (!drag?.last) return;
+      const { shape, i, last } = drag;
+      drag.last = null;
+      if (!alive()) return; // deleted with Esc meanwhile
+      const p = this.pickAt({ clientX: last.x + drag.dx, clientY: last.y + drag.dy });
+      if (!p) return; // no model there: the corner waits at its last place
+      shape.points[i] = p;
+      this.updateMeasure();
+    };
+    box.addEventListener('pointerdown', (e) => {
+      if (drag) { // a second finger: leave the camera alone while a corner moves
+        e.stopPropagation();
+        return;
+      }
+      if (!this.measure || !e.isPrimary || e.button !== 0) return;
+      const by = pointer(e);
+      // while drawing, the edges of other areas don't get in the way
+      const corner = this.cornerAt(e, GRAB_PX[by]) || (this.openShape() ? null : this.edgeAt(e, EDGE_PX[by]));
+      if (!corner) return;
+      e.stopPropagation();
+      drag = {
+        m: this.measure, shape: corner.shape, i: corner.i, insert: corner.insert, id: e.pointerId, x: e.clientX, y: e.clientY,
+        dx: corner.x - e.clientX, dy: corner.y - e.clientY, moved: false, last: null,
+      };
+    }, { capture: true });
+    window.addEventListener('pointermove', (e) => {
+      if (!drag) {
+        // the cursor shows what can be grabbed
+        const free = this.measure && this.running && e.target === dom && !e.buttons;
+        if (free && this.cornerAt(e, GRAB_PX.mouse)) box.dataset.corner = 'over';
+        else if (free && !this.openShape() && this.edgeAt(e, EDGE_PX.mouse)) box.dataset.corner = 'edge';
+        else delete box.dataset.corner;
+        return;
+      }
+      if (e.pointerId !== drag.id) return;
+      if (this.longPressed) return; // the menu is open
+      if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < CLICK_PX[pointer(e)]) return;
+      if (!drag.moved && !this.openShape() && alive()) this.measure.active = drag.shape;
+      drag.moved = true;
+      insert();
+      box.dataset.corner = 'drag';
+      // at most one search for the point under the mouse per drawn frame
+      if (!drag.last) requestAnimationFrame(move);
+      drag.last = { x: e.clientX, y: e.clientY };
+    });
+    const end = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      if (this.longPressed) {
+        drag = null;
+        return;
+      }
+      if (e.type === 'pointerup' && !this.isRoute()) insert();
+      move();
+      const { shape, i, moved } = drag;
+      const there = alive();
+      drag = null;
+      delete box.dataset.corner;
+      if (e.type !== 'pointerup' || moved || !there) return;
+      // Only pressed, not moved: a click. On the shape being drawn as anywhere (its first corner
+      // closes it); on another area it takes over that corner exactly, so areas can share corners;
+      // with nothing being drawn it selects the area.
+      // On a route with waypoints it adds the next point, as anywhere.
+      const open = this.growingShape();
+      if (open === shape) this.addMeasurePoint(this.pickAt(e), e);
+      else if (open) this.addMeasurePoint(shape.points[i].clone(), e);
+      else {
+        this.measure.active = shape;
+        this.updateMeasure();
+      }
+    };
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  }
+
+  // Right-click (not right-drag, that pans) or a long press while measuring: delete a corner or area
+  listenForMenu() {
+    const dom = this.renderer.domElement;
+    let down = null;
+    let press = null; // a finger that rests: {x, y, timer}
+    const endPress = () => {
+      clearTimeout(press?.timer);
+      press = null;
+    };
+    window.addEventListener('pointermove', (e) => {
+      if (press && e.isPrimary && Math.hypot(e.clientX - press.x, e.clientY - press.y) >= CLICK_PX.touch) endPress();
+    }, { capture: true });
+    window.addEventListener('pointerup', endPress, { capture: true });
+    window.addEventListener('pointercancel', endPress, { capture: true });
+    dom.addEventListener('contextmenu', (e) => { if (this.measure) e.preventDefault(); });
+    window.addEventListener('pointerdown', (e) => {
+      endPress(); // also for a second finger: that is a gesture for the camera
+      if (e.isPrimary) this.longPressed = false;
+      if (e.pointerType === 'touch' && e.isPrimary && e.target === dom && this.el.menu.hidden && this.measure?.shapes.length) {
+        const at = { clientX: e.clientX, clientY: e.clientY, pointerType: 'touch' };
+        const held = { x: e.clientX, y: e.clientY };
+        press = held;
+        const open = () => {
+          if (press !== held) return; // lifted or moved
+          press = null;
+          if (!this.measure?.shapes.length) return;
+          this.longPressed = true; // lifting the finger is no tap then
+          navigator.vibrate?.(15);
+          this.openMenu(at);
+        };
+        // On a slow phone the finger may be up already with the event still waiting. Two frames
+        // later it has arrived.
+        held.timer = setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(open)), LONG_PRESS_MS);
+      }
+      if (!this.el.menu.hidden && !this.el.menu.contains(e.target)) {
+        this.closeMenu();
+        if (e.target === dom && e.button === 0) e.stopPropagation(); // this click only closes the menu
+      }
+      down = e.target === dom && e.button === 2 ? { x: e.clientX, y: e.clientY } : null;
+    }, { capture: true });
+    window.addEventListener('pointerup', (e) => {
+      if (!down || e.button !== 2) return;
+      const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+      down = null;
+      if (moved < CLICK_PX.mouse && this.measure?.shapes.length) this.openMenu(e);
+    });
+  }
+
+  openMenu(e) {
+    const m = this.measure;
+    const area = m.kind === 'area';
+    const items = [];
+    const corner = this.cornerAt(e, GRAB_PX[pointer(e)]);
+    const edge = corner ? null : this.edgeAt(e, EDGE_PX[pointer(e)]);
+    const shape = (corner || edge)?.shape || this.areaAt(e) || (m.shapes.length === 1 ? m.shapes[0] : null);
+    if (corner) items.push([area ? 'Delete corner' : 'Delete point', () => this.deleteCorner(corner.shape, corner.i)]);
+    if (edge) {
+      items.push([area ? 'Add corner here' : 'Add point here', () => {
+        edge.shape.points.splice(edge.i, 0, edge.insert);
+        this.updateMeasure();
+      }]);
+    }
+    if (shape) {
+      items.push([area ? 'Delete area' : 'Delete measurement', () => this.deleteShape(shape)]);
+      if (!this.openShape() && m.active !== shape) { // show which one is meant
+        m.active = shape;
+        this.updateMeasure();
+      }
+    }
+    if (m.shapes.length > 1) items.push(['Delete all areas', () => this.resetMeasure()]);
+    this.el.menu.replaceChildren(...items.map(([text, action]) => {
+      const button = el('button', '', text);
+      button.type = 'button';
+      button.setAttribute('role', 'menuitem');
+      button.addEventListener('click', () => {
+        this.closeMenu();
+        if (this.measure === m) action();
+      });
+      return button;
+    }));
+    this.el.menu.hidden = false;
+    // at the mouse, but inside the view
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const { offsetWidth: w, offsetHeight: h } = this.el.menu;
+    this.el.menu.style.left = `${Math.max(0, Math.min(e.clientX - rect.left, rect.width - w - 4))}px`;
+    let top = e.clientY - rect.top;
+    if (pointer(e) === 'touch') top = top > h + 28 ? top - h - 24 : top + 24; // not under the finger
+    this.el.menu.style.top = `${Math.max(0, Math.min(top, rect.height - h - 4))}px`;
+    this.el.menu.firstChild.focus();
+  }
+
+  closeMenu() {
+    this.el.menu.hidden = true;
+  }
+
+  deleteCorner(shape, i) {
+    const m = this.measure;
+    shape.points.splice(i, 1);
+    if (!shape.points.length) {
+      this.deleteShape(shape);
+      return;
+    }
+    if (shape.closed && shape.points.length < 3) {
+      // Two corners are no area: go on drawing it, if no other one is being drawn
+      if (this.openShape()) {
+        this.deleteShape(shape);
+        return;
+      }
+      shape.closed = false;
+      m.shapes.push(...m.shapes.splice(m.shapes.indexOf(shape), 1)); // the open one is the last
+      m.active = shape;
+    }
+    this.updateMeasure();
+  }
+
+  deleteShape(shape) {
+    const m = this.measure;
+    m.shapes = m.shapes.filter((other) => other !== shape);
+    if (!m.shapes.includes(m.active)) m.active = m.shapes[m.shapes.length - 1] || null;
+    this.updateMeasure();
+  }
+
+  // The area being drawn, or null
+  openShape() {
+    return this.measure?.kind === 'area' ? this.measure.shapes.find((shape) => !shape.closed) || null : null;
+  }
+
+  // Measuring a distance along waypoints?
+  isRoute() {
+    return this.measure?.kind === 'distance' && this.waypoints;
+  }
+
+  // The shape that the next click extends: the area being drawn or the route, or null
+  growingShape() {
+    return this.isRoute() ? this.measure.shapes[0] || null : this.openShape();
+  }
+
+  // Removes the last point set
+  undoPoint() {
+    const shape = this.growingShape();
+    if (shape) this.deleteCorner(shape, shape.points.length - 1);
+  }
+
+  // Corners of a shape on the page: [{x, y, depth: in m before the camera}]
+  onScreen(shape) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    return shape.points.map((point) => {
+      const at = point.clone().project(this.camera);
+      return {
+        x: (at.x * 0.5 + 0.5) * rect.width + rect.left,
+        y: (0.5 - at.y * 0.5) * rect.height + rect.top,
+        depth: -point.clone().applyMatrix4(this.camera.matrixWorldInverse).z,
+      };
+    });
+  }
+
+  // The finished area under a mouse event, the latest first
+  areaAt(e) {
+    return [...(this.measure?.shapes || [])].reverse().find((shape) => {
+      if (!shape.closed) return false;
+      const c = this.onScreen(shape);
+      if (c.some((at) => at.depth < this.camera.near)) return false; // partly behind the camera
+      let inside = false;
+      for (let i = 0, j = c.length - 1; i < c.length; j = i++) {
+        if ((c[i].y > e.clientY) !== (c[j].y > e.clientY)
+          && e.clientX < (c[j].x - c[i].x) * (e.clientY - c[i].y) / (c[j].y - c[i].y) + c[i].x) inside = !inside;
+      }
+      return inside;
+    }) || null;
+  }
+
+  // The corner closest to a mouse event, within radius pixels: {shape, i, x, y (on the page), d} or
+  // null. Where two areas share a corner, the selected one goes first.
+  cornerAt(e, radius) {
+    const m = this.measure;
+    let best = null;
+    for (const shape of [...(m?.shapes || [])].sort((a, b) => (b === m.active) - (a === m.active))) {
+      this.onScreen(shape).forEach(({ x, y, depth }, i) => {
+        const d = Math.hypot(e.clientX - x, e.clientY - y);
+        if (depth >= this.camera.near && d <= radius && (!best || d < best.d - 0.01)) best = { shape, i, x, y, d };
+      });
+    }
+    return best;
+  }
+
+  // The edge of a finished area or of a route under a mouse event, within radius pixels. Returned like a corner:
+  // i is where the new corner goes in the list, insert its place on the edge in 3D
+  edgeAt(e, radius) {
+    const m = this.measure;
+    let best = null;
+    for (const shape of [...(m?.shapes || [])].sort((a, b) => (b === m.active) - (a === m.active))) {
+      if (!shape.closed && !this.isRoute()) continue;
+      const seen = this.onScreen(shape);
+      seen.forEach((a, i) => {
+        if (!shape.closed && i === seen.length - 1) return; // a route doesn't lead back
+        const j = (i + 1) % seen.length;
+        const b = seen[j];
+        if (a.depth < this.camera.near || b.depth < this.camera.near) return; // behind the camera
+        const [ux, uy] = [b.x - a.x, b.y - a.y];
+        const f = THREE.MathUtils.clamp(((e.clientX - a.x) * ux + (e.clientY - a.y) * uy) / Math.max(ux * ux + uy * uy, 1e-6), 0, 1);
+        const [x, y] = [a.x + f * ux, a.y + f * uy];
+        const d = Math.hypot(e.clientX - x, e.clientY - y);
+        if (d > radius || (best && d >= best.d - 0.01)) return;
+        // the share of the edge on screen is not that in 3D: the far half looks shorter
+        const t = f * a.depth / ((1 - f) * b.depth + f * a.depth);
+        best = { shape, i: i + 1, x, y, d, insert: shape.points[i].clone().lerp(shape.points[j], t) };
+      });
+    }
+    return best;
+  }
+
+  // The settings of the point cloud and the measuring tools only show together with a model
+  setLoaded(loaded) {
+    this.root.dataset.loaded = String(loaded);
+    this.el.measure.disabled = !loaded;
+    this.el.area.disabled = !loaded;
+    if (!loaded) this.stopMeasure();
   }
 
   // The floating controls at the bottom fold into one small button
@@ -419,9 +803,7 @@ export class ScansView {
       }
       const text = el('div', 'maps-text');
       text.append(el('strong', '', m.name));
-      const count = m.points ?? m.splats;
-      const unit = m.kind === 'splats' ? 'splats' : 'points';
-      const facts = [count ? `${(count / 1e6).toFixed(2)} M ${unit}` : null, formatBytes(m.size)];
+      const facts = [m.points ? `${(m.points / 1e6).toFixed(2)} M points` : null, formatBytes(m.size)];
       text.append(el('span', '', facts.filter(Boolean).join(' · ')));
       text.append(el('span', '', [m.recording ? `from ${m.recording}` : '', formatDate(m.created || m.modified)].filter(Boolean).join(' · ')));
       const actions = el('div', 'maps-actions');
@@ -432,27 +814,23 @@ export class ScansView {
       const del = el('button', 'btn danger', 'Delete');
       del.type = 'button';
       del.addEventListener('click', () => this.deleteModel(m.name));
-      actions.append(show);
-      if (m.kind === 'points') {
-        // the cloud as it is, for CloudCompare, MeshLab or Open3D
-        const get = el('a', 'btn', 'Download');
-        get.href = `api/reconstruction/models/${encodeURIComponent(m.name)}/${m.file}?download=1`;
-        get.download = `${m.name}.ply`;
-        get.title = 'The point cloud as PLY, e.g. for CloudCompare or MeshLab';
-        actions.append(get);
-      }
-      actions.append(del);
+      // the cloud as it is, for CloudCompare, MeshLab or Open3D
+      const get = el('a', 'btn wide', 'Download');
+      get.href = `api/reconstruction/models/${encodeURIComponent(m.name)}/${m.file}?download=1`;
+      get.download = `${m.name}.ply`;
+      get.title = 'The point cloud as PLY, e.g. for CloudCompare or MeshLab';
+      actions.append(show, get, del);
       li.append(thumb, text, actions);
       return li;
     });
     if (!items.length) {
-      items.push(el('li', 'maps-empty', 'No models yet. Record a scan with Environment Reconstruction, then build it on a PC with an NVIDIA GPU (below).'));
+      items.push(el('li', 'maps-empty', 'No models yet. Record a scan with Environment Recording, then build it on a PC with an NVIDIA GPU (below).'));
     }
     this.el.models.replaceChildren(...items);
 
     this.el.recState.textContent = this.data.recording
-      ? 'Environment Reconstruction is recording.'
-      : `Start Environment Reconstruction on the Features tab to record.${this.data.disk_free != null ? ` ${formatBytes(this.data.disk_free)} free on the robot.` : ''}`;
+      ? 'Environment Recording is recording.'
+      : `Start Environment Recording on the Features tab to record.${this.data.disk_free != null ? ` ${formatBytes(this.data.disk_free)} free on the robot.` : ''}`;
     this.el.recState.dataset.tone = this.data.recording ? 'active' : '';
     const recs = recordings.map((r) => {
       const li = el('li', 'scans-rec');
@@ -468,7 +846,7 @@ export class ScansView {
       li.append(el('span', 'scans-rec-facts', facts.filter(Boolean).join(' · ')));
       if (r.models?.length) li.append(el('span', 'scans-rec-facts', `Models: ${r.models.join(', ')}`));
       const row = el('div', 'maps-actions');
-      const copy = el('button', 'btn', 'Copy build command');
+      const copy = el('button', 'btn wide', 'Copy build command'); // for the PC, not for a phone
       copy.type = 'button';
       copy.disabled = r.state === 'recording';
       copy.addEventListener('click', () => this.copyCommand(r.id, copy));
@@ -527,7 +905,7 @@ export class ScansView {
     if (this.model || this.loading || this.triedInitial) return;
     const { models } = this.data;
     if (!models.length) {
-      this.showOverlay('No 3D model yet', 'Record a scan with Environment Reconstruction and build it on a PC, see the panel.');
+      this.showOverlay('No 3D model yet', 'Record a scan with Environment Recording and build it on a PC, see the panel.');
       return;
     }
     this.triedInitial = true;
@@ -546,12 +924,11 @@ export class ScansView {
   unloadModel() {
     this.stopTour();
     this.stopMeasure();
+    this.savedAreas = []; // they belong to this model
     if (this.model) {
       this.scene.remove(this.model.object);
-      (this.model.cloud || this.model.mesh).dispose();
+      this.model.cloud.dispose();
     }
-    if (this.cutEdit?.parent) this.scene.remove(this.cutEdit);
-    if (this.spark?.parent) this.scene.remove(this.spark);
     if (this.pathLine) {
       this.overlay.remove(this.pathLine);
       this.pathLine.geometry.dispose();
@@ -564,31 +941,16 @@ export class ScansView {
     this.grid.visible = true;
     this.el.title.textContent = '';
     this.el.info.textContent = '';
-    this.setKind(null);
+    this.setLoaded(false);
   }
 
   // Point cloud from the PLY file
-  async makePoints(bytes) {
+  makePoints(bytes) {
     const data = parsePly(bytes);
     if (!data.count) throw new Error('The point cloud is empty');
     shuffle(data);
     const cloud = new PointCloud(data);
     return { cloud, object: cloud.object };
-  }
-
-  // Splats (older models), drawn by Spark
-  async makeSplats(bytes, file) {
-    const lib = await spark();
-    if (!this.spark) {
-      this.spark = new lib.SparkRenderer({ renderer: this.renderer });
-      this.cutEdit = new lib.SplatEdit({ rgbaBlendMode: lib.SplatEditRgbaBlendMode.MULTIPLY, softEdge: 0.02 });
-      this.cutSdf = new lib.SplatEditSdf({ type: lib.SplatEditSdfType.PLANE, opacity: 0 });
-      this.cutEdit.addSdf(this.cutSdf);
-    }
-    const types = { 'scene.sog': lib.SplatFileType.PCSOGSZIP, 'scene.spz': lib.SplatFileType.SPZ, 'scene.ply': lib.SplatFileType.PLY };
-    const mesh = new lib.SplatMesh({ fileBytes: bytes, fileType: types[file], fileName: file });
-    await mesh.initialized;
-    return { mesh, object: mesh };
   }
 
   async loadModel(name) {
@@ -598,23 +960,20 @@ export class ScansView {
     this.renderLists();
     this.showOverlay();
     const base = `api/reconstruction/models/${encodeURIComponent(name)}`;
-    const kind = info.kind === 'splats' ? 'splats' : 'points';
     try {
       const meta = await (await api(`${base}/meta.json`)).json();
       const bytes = await this.download(`${base}/${info.file}`, info.size, name);
       this.progress(`Preparing ${name}…`, 1);
       // let the progress bar paint before the parsing blocks for a moment
       await new Promise((resolve) => { setTimeout(resolve, 30); });
-      const made = kind === 'points' ? await this.makePoints(bytes) : await this.makeSplats(bytes, info.file);
+      const made = this.makePoints(bytes);
       this.unloadModel();
-      if (kind === 'splats') this.scene.add(this.spark);
       this.scene.add(made.object);
-      // splats write no depth, so the grid would show through them; the dots cover the floor
-      this.grid.visible = false;
-      this.model = { name, kind, meta, info, ...made };
+      this.grid.visible = false; // the dots cover the floor
+      this.model = { name, meta, info, ...made };
       this.settings.model = name;
       this.saveSettings();
-      this.setKind(kind);
+      this.setLoaded(true);
       this.el.title.textContent = name;
       this.el.info.textContent = this.describe();
       this.buildPath(meta);
@@ -684,7 +1043,7 @@ export class ScansView {
     const { meta, cloud } = this.model;
     const size = this.bounds().getSize(new THREE.Vector3());
     const facts = [`${size.x.toFixed(1)} × ${size.y.toFixed(1)} × ${size.z.toFixed(1)} m`];
-    if (cloud) facts.unshift(`${(cloud.count / 1e6).toFixed(2)} M points`);
+    facts.unshift(`${(cloud.count / 1e6).toFixed(2)} M points`);
     if (meta.voxel) facts.push(`${formatMetres(meta.voxel)} apart`);
     if (meta.poses) facts.push(meta.poses);
     return facts.join(' · ');
@@ -693,11 +1052,11 @@ export class ScansView {
   bounds() {
     const b = this.model?.meta?.bounds;
     if (b && b.min && b.max) return new THREE.Box3(new THREE.Vector3(...b.min), new THREE.Vector3(...b.max));
-    if (this.model?.cloud) return this.model.cloud.box.clone();
+    if (this.model) return this.model.cloud.box.clone();
     return new THREE.Box3(new THREE.Vector3(-2, -2, 0), new THREE.Vector3(2, 2, 2));
   }
 
-  // Height sliders: "hide above" (to look into rooms from above) and, for point clouds, "hide
+  // Height sliders: "hide above" (to look into rooms from above) and "hide
   // below" (to lift furniture off the floor). Their ends mean off.
   setupCut(meta) {
     const box = this.bounds();
@@ -723,23 +1082,10 @@ export class ScansView {
     const belowOff = !this.belowRange || below <= this.belowRange.min + 1e-6;
     this.settings.below = belowOff ? null : below;
     this.el.belowValue.textContent = belowOff ? 'Off' : `${below.toFixed(2)} m`;
-    if (this.model?.cloud) {
-      this.model.cloud.setClip(belowOff ? -1e9 : below, off ? 1e9 : value);
-      return;
-    }
-    if (!this.cutEdit) return;
-    if (off) {
-      if (this.cutEdit.parent) this.scene.remove(this.cutEdit);
-      return;
-    }
-    // Spark's plane SDF is negative (= edited) on the side opposite its local +z: with local +z
-    // turned down, everything above the plane fades out
-    this.cutSdf.position.set(0, 0, value);
-    this.cutSdf.rotation.set(Math.PI, 0, 0);
-    if (!this.cutEdit.parent) this.scene.add(this.cutEdit);
+    this.model?.cloud.setClip(belowOff ? -1e9 : below, off ? 1e9 : value);
   }
 
-  // Colour, dot size, shading and the share of points drawn (point clouds only)
+  // Colour, dot size, shading and the share of points drawn
   applyLook() {
     const s = this.settings;
     s.size = Number(this.el.size.value);
@@ -757,7 +1103,7 @@ export class ScansView {
       cloud.mode = s.color;
       cloud.setShown(s.detail);
       if (this.ramp) cloud.setRamp(this.ramp.min, this.ramp.max);
-      this.el.detailValue.textContent += ` · ${(cloud.shown / 1e6).toFixed(2)} M`;
+      if (!PHONE.matches) this.el.detailValue.textContent += ` · ${(cloud.shown / 1e6).toFixed(2)} M`;
     }
     // colour scale for "Height"
     const legend = s.color === 'height' && cloud && this.ramp;
@@ -789,91 +1135,233 @@ export class ScansView {
     }
   }
 
-  startMeasure() {
+  startMeasure(kind = 'distance') {
     if (!this.model?.cloud) return;
+    this.stopMeasure(); // keeps the areas, if any
     this.stopTour();
-    this.measure = { points: [] };
-    this.el.measure.setAttribute('aria-pressed', 'true');
+    const shapes = kind === 'area' ? this.savedAreas : [];
+    this.measure = { kind, shapes, active: shapes[shapes.length - 1] || null };
+    this.el.measure.setAttribute('aria-pressed', String(kind === 'distance'));
+    this.el.area.setAttribute('aria-pressed', String(kind === 'area'));
+    this.el.waypoints.hidden = kind !== 'distance';
     this.el.canvas.dataset.measure = 'true';
+    this.updateMeasure();
+  }
+
+  // Clears everything measured, the tool stays on
+  resetMeasure() {
+    if (!this.measure) return;
+    this.measure.shapes = [];
+    this.measure.active = null;
     this.updateMeasure();
   }
 
   stopMeasure() {
     if (!this.measure) return;
+    // finished areas come back when the area tool is switched on again
+    if (this.measure.kind === 'area') this.savedAreas = this.measure.shapes.filter((shape) => shape.closed);
     this.measure = null;
     this.el.measure.setAttribute('aria-pressed', 'false');
+    this.el.area.setAttribute('aria-pressed', 'false');
+    this.el.waypoints.hidden = true;
     delete this.el.canvas.dataset.measure;
     this.updateMeasure();
   }
 
-  // Two clicks give a distance; a third starts a new one
-  addMeasurePoint(p) {
-    if (!this.measure) return;
+  // Distance: two clicks, a third starts a new one; with waypoints every click adds a point. Area: one click per corner, a click on the
+  // first corner closes the polygon. After that a click beside the areas starts another one, a
+  // click on an area selects it.
+  addMeasurePoint(p, e) {
+    const m = this.measure;
+    if (!m) return;
+    let shape = m.kind === 'area' ? this.openShape() : m.shapes[0];
+    if (m.kind === 'area') {
+      if (shape?.points.length >= 3) {
+        const corner = this.cornerAt(e, CLOSE_PX);
+        if (corner?.shape === shape && corner.i === 0) {
+          this.closePolygon();
+          return;
+        }
+      }
+      const hit = shape ? null : this.areaAt(e);
+      if (hit) {
+        m.active = hit;
+        this.updateMeasure();
+        return;
+      }
+    }
     if (!p) {
-      this.el.hint.textContent = 'No point there: click on the model.';
+      this.el.measureHint.textContent = 'No point there: click on the model.';
       return;
     }
-    if (this.measure.points.length >= 2) this.measure.points = [];
-    this.measure.points.push(p);
+    if (m.kind === 'distance' && !this.waypoints && shape?.points.length >= 2) {
+      m.shapes = [];
+      shape = null;
+    }
+    if (!shape) {
+      shape = { points: [], closed: false };
+      m.shapes.push(shape);
+    }
+    m.active = shape;
+    // a double-click picks the same point twice
+    const { points } = shape;
+    if (points.length && points[points.length - 1].distanceToSquared(p) < 1e-8) return;
+    points.push(p);
     this.updateMeasure();
   }
 
-  updateMeasure() {
-    const group = this.measureGroup;
-    for (const child of [...group.children]) {
-      group.remove(child);
-      child.geometry.dispose();
-    }
-    const points = this.measure?.points || [];
-    const material = this.measureMaterial ||= new THREE.MeshBasicMaterial({ color: MEASURE_COLOR, depthTest: false, transparent: true });
-    for (const p of points) {
-      const dot = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 10), material);
-      dot.position.copy(p);
-      dot.renderOrder = 20;
-      group.add(dot);
-    }
-    if (points.length === 2) {
-      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),
-        this.measureLine ||= new THREE.LineBasicMaterial({ color: MEASURE_COLOR, depthTest: false, transparent: true }));
-      line.renderOrder = 20;
-      group.add(line);
-    }
-    this.el.label.hidden = points.length !== 2;
-    if (!this.measure) {
-      this.updateHint();
+  closePolygon() {
+    const shape = this.openShape();
+    if (!shape) return;
+    if (shape.points.length < 3) {
+      this.el.measureHint.textContent = `An area needs at least 3 corners (${shape.points.length} so far).`;
       return;
     }
-    const xyz = (p) => `${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}`;
-    if (points.length === 2) {
-      const [a, b] = points;
-      const d = a.distanceTo(b);
-      this.el.label.textContent = formatMetres(d);
-      this.el.hint.textContent = `${formatMetres(d)} · horizontal ${formatMetres(Math.hypot(b.x - a.x, b.y - a.y))}`
-        + ` · height ${b.z >= a.z ? '+' : '−'}${formatMetres(Math.abs(b.z - a.z))} · click again for a new one, Esc to stop`;
-    } else if (points.length === 1) {
-      this.el.hint.textContent = `From (${xyz(points[0])}) m: click the second point`;
-    } else {
-      this.el.hint.textContent = 'Measure: click two points of the model · Esc to stop';
-    }
+    shape.closed = true;
+    this.updateMeasure();
   }
 
-  // per frame: dots of constant size on screen, label at the middle of the line
-  placeMeasure() {
-    const points = this.measure?.points;
-    if (!points?.length) return;
-    const h = this.el.canvas.clientHeight || 1;
-    const perPx = 2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) / h;
-    for (const dot of this.measureGroup.children) {
-      if (dot.isMesh) dot.scale.setScalar(4 * perPx * Math.max(0.05, dot.position.distanceTo(this.camera.position)));
+  // Draws one shape: corners, lines, and for a finished area its fill, edge handles and label
+  drawShape(shape) {
+    const { points, closed } = shape;
+    const { kind, active } = this.measure;
+    const add = (object, order = 20) => {
+      object.renderOrder = order;
+      this.measureGroup.add(object);
+      return object;
+    };
+    const ball = (material, at, size) => {
+      const dot = add(new THREE.Mesh(new THREE.SphereGeometry(1, 16, 10), material));
+      dot.position.copy(at);
+      dot.userData.dot = size;
+    };
+    if (!this.measureMaterials) {
+      const make = (color, opacity, more) => new THREE.MeshBasicMaterial({ color, opacity, transparent: true, depthTest: false, ...more });
+      this.measureMaterials = {
+        dot: make(MEASURE_COLOR, 1),
+        handle: make(0xffffff, 0.85),
+        line: new THREE.LineBasicMaterial({ color: MEASURE_COLOR, depthTest: false, transparent: true }),
+        fill: make(MEASURE_COLOR, 0.15, { side: THREE.DoubleSide }),
+        fillActive: make(MEASURE_COLOR, 0.35, { side: THREE.DoubleSide }),
+      };
     }
-    if (points.length === 2) {
-      const mid = points[0].clone().add(points[1]).multiplyScalar(0.5).project(this.camera);
-      const visible = mid.z < 1 && Math.abs(mid.x) < 1.2 && Math.abs(mid.y) < 1.2;
-      this.el.label.hidden = !visible;
-      if (visible) {
-        this.el.label.style.left = `${(mid.x * 0.5 + 0.5) * this.el.canvas.clientWidth}px`;
-        this.el.label.style.top = `${(0.5 - mid.y * 0.5) * h}px`;
-      }
+    const materials = this.measureMaterials;
+    // the first corner of an unfinished area is bigger: click it to close
+    points.forEach((p, i) => ball(materials.dot, p, kind === 'area' && !closed && i === 0 && points.length >= 3 ? 1.8 : 1));
+    if (points.length >= 2) {
+      const geometry = new THREE.BufferGeometry().setFromPoints(points);
+      add(closed ? new THREE.LineLoop(geometry, materials.line) : new THREE.Line(geometry, materials.line));
+    }
+    if (closed) {
+      const facts = polygonFacts(points);
+      add(new THREE.Mesh(polygonGeometry(points, facts.normal), shape === active ? materials.fillActive : materials.fill), 19);
+      // small handles in the middle of the edges: there a new corner can be pulled out
+      points.forEach((p, i) => ball(materials.handle, p.clone().lerp(points[(i + 1) % points.length], 0.5), 0.65));
+      this.addLabel(formatArea(facts.area), facts.centroid, shape === active);
+    } else if (kind === 'distance' && points.length === 2) {
+      this.addLabel(formatMetres(points[0].distanceTo(points[1])), points[0].clone().lerp(points[1], 0.5), true);
+    } else if (kind === 'distance' && points.length > 2) {
+      points.slice(1).forEach((p, i) => this.addLabel(formatMetres(points[i].distanceTo(p)), points[i].clone().lerp(p, 0.5), false));
+      this.addLabel(`Total ${formatMetres(pathLength(points))}`, points[points.length - 1], true);
+    }
+    if (this.isRoute()) points.slice(1).forEach((p, i) => ball(materials.handle, points[i].clone().lerp(p, 0.5), 0.65));
+  }
+
+  addLabel(text, at, active) {
+    const label = el('div', 'scans-measure-label', text);
+    label.dataset.active = String(active);
+    this.el.labels.append(label);
+    this.labels.push({ el: label, at });
+  }
+
+  updateMeasure() {
+    this.closeMenu();
+    for (const child of [...this.measureGroup.children]) {
+      this.measureGroup.remove(child);
+      child.geometry.dispose();
+    }
+    this.labels = [];
+    this.el.labels.replaceChildren();
+    const m = this.measure;
+    const count = m?.shapes.length || 0;
+    this.el.clear.hidden = !count;
+    this.el.undo.hidden = !this.growingShape();
+    this.el.undo.lastElementChild.textContent = m?.kind === 'distance' ? ' point' : ' corner';
+    this.el.remove.hidden = !(count > 1 && m.active?.closed); // the only one: Reset does the same
+    this.el.clear.textContent = count > 1 ? 'Reset all' : 'Reset';
+    for (const shape of m?.shapes || []) this.drawShape(shape);
+    const [value, hint] = !m ? ['', ''] : m.kind === 'area' ? this.areaText() : this.distanceText();
+    this.el.measureValue.textContent = value;
+    this.el.measureHint.textContent = hint;
+  }
+
+  // What the tools card says: [value, what to do next]
+  distanceText() {
+    const points = this.measure.shapes[0]?.points || [];
+    const touch = TOUCH.matches;
+    if (this.waypoints || points.length > 2) return this.routeText(points, touch);
+    const [a, b] = points;
+    if (!a) return ['', touch ? 'Tap two points' : 'Click two points of the model · Esc to stop'];
+    if (b && PHONE.matches) return [`${formatMetres(a.distanceTo(b))} · height ${formatMetres(Math.abs(b.z - a.z))}`, ''];
+    if (!b) return ['', touch ? 'Tap the second point' : 'Click the second point · Esc to discard'];
+    return [`${formatMetres(a.distanceTo(b))} · horizontal ${formatMetres(Math.hypot(b.x - a.x, b.y - a.y))}`
+      + ` · height ${b.z >= a.z ? '+' : '−'}${formatMetres(Math.abs(b.z - a.z))}`,
+    touch ? 'Drag a point to move it, tap for a new one' : 'Drag a point to move it, click for a new one · Esc to discard'];
+  }
+
+  routeText(points, touch) {
+    const next = this.waypoints
+      ? (touch ? 'Tap the next point' : 'Click the next point · drag a point or line · Backspace removes the last · Esc to discard')
+      : (touch ? 'Tap for a new distance' : 'Click for a new distance · Esc to discard');
+    if (!points.length) return ['', touch ? 'Tap the points in order' : 'Click the points of the route in order · Esc to stop'];
+    if (points.length < 2) return ['', next];
+    const [a, b] = [points[0], points[points.length - 1]];
+    const total = `Total ${formatMetres(pathLength(points))}`;
+    if (PHONE.matches) return [`${total} · ${points.length} points`, ''];
+    return [`${total} · ${points.length} points · start to end ${formatMetres(a.distanceTo(b))} straight`
+      + ` · height ${b.z >= a.z ? '+' : '−'}${formatMetres(Math.abs(b.z - a.z))}`, next];
+  }
+
+  areaText() {
+    const { shapes, active } = this.measure;
+    const touch = TOUCH.matches;
+    if (!active) return ['', touch ? 'Tap the corners' : 'Click the corners of the area on the model · Esc to stop'];
+    const { points } = active;
+    if (!active.closed) {
+      return [`${points.length} corner${points.length > 1 ? 's' : ''} · ${formatMetres(pathLength(points))} so far`,
+        touch ? (points.length >= 3 ? 'Tap the first corner to close' : 'Tap the next corner') : `${points.length >= 3 ? 'Click the first corner, double-click or Enter to close' : 'Click the next corner'}`
+        + ' · Backspace removes the last · Esc to discard'];
+    }
+    const f = polygonFacts(points);
+    if (PHONE.matches) { // the areas themselves are on the model
+      const total = shapes.reduce((sum, shape) => sum + polygonFacts(shape.points).area, 0);
+      const facts = [shapes.length > 1 ? `Total ${formatArea(total)}` : formatArea(f.area)];
+      if (shapes.length === 1) facts.push(`perimeter ${formatMetres(f.perimeter)}`);
+      if (f.offPlane > FLAT_WARN) facts.push('not flat');
+      return [facts.join(' · '), ''];
+    }
+    let value = `${formatArea(f.area)} · floor plan ${formatArea(f.floor)} · perimeter ${formatMetres(f.perimeter)}`;
+    if (shapes.length > 1) {
+      const total = shapes.filter((shape) => shape.closed).reduce((sum, shape) => sum + polygonFacts(shape.points).area, 0);
+      value = `${shapes.length} areas, total ${formatArea(total)} · selected: ${value}`;
+    }
+    if (f.offPlane > FLAT_WARN) value += ` · not flat: corners up to ${formatMetres(f.offPlane)} off their plane`;
+    return [value, touch ? 'Tap beside it for another area · drag corners or edges · hold a finger on it to delete' : 'Click beside it for another area · drag corners or edges · right-click to delete · Esc deletes this one'];
+  }
+
+  // per frame: dots of constant size on screen, labels at the middle of their line or area
+  placeMeasure() {
+    if (!this.measure?.shapes.length) return;
+    const { clientWidth: w, clientHeight: h } = this.el.canvas;
+    const perPx = 2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) / (h || 1);
+    for (const dot of this.measureGroup.children) {
+      if (dot.userData.dot) dot.scale.setScalar(4 * dot.userData.dot * perPx * Math.max(0.05, dot.position.distanceTo(this.camera.position)));
+    }
+    for (const { el: label, at } of this.labels) {
+      const seen = at.clone().project(this.camera);
+      label.hidden = !(seen.z < 1 && Math.abs(seen.x) < 1.2 && Math.abs(seen.y) < 1.2);
+      label.style.left = `${(seen.x * 0.5 + 0.5) * w}px`;
+      label.style.top = `${(0.5 - seen.y * 0.5) * h}px`;
     }
   }
 
@@ -898,11 +1386,16 @@ export class ScansView {
     this.updateHint();
   }
 
+  // On a phone the speed shows only when it matters: flying or replaying the path
+  updateMoving() {
+    this.el.dock.dataset.moving = String(this.settings.mode === 'fly' || Boolean(this.tour));
+  }
+
   updateHint() {
+    this.updateMoving();
     this.el.hint.textContent = this.settings.mode === 'fly'
       ? `Drag to look · W A S D to move · Q / E down / up · Shift 4× faster · wheel or slider: speed ${this.settings.speed.toFixed(2)} m/s`
       : 'Drag to rotate · right-drag to pan · wheel to zoom · double-click a point to orbit around it';
-    if (this.measure) this.updateMeasure();
   }
 
   // Straight down onto the whole model, x to the right (like the map)
@@ -960,7 +1453,7 @@ export class ScansView {
     clearTimeout(this.speedSave);
     this.speedSave = setTimeout(() => this.saveSettings(), 500);
     if (this.tour) this.updateTimeline();
-    else if (this.settings.mode === 'fly' && !this.measure) this.updateHint();
+    else if (this.settings.mode === 'fly') this.updateHint();
   }
 
   // Puts the camera on the path (paused at the current position) if it is not there yet
@@ -1010,10 +1503,12 @@ export class ScansView {
 
   updateTimeline() {
     const len = this.pathLength || 0;
+    this.updateMoving();
     this.el.timeline.hidden = !this.curve;
     if (!this.curve) return;
     const playing = Boolean(this.tour?.playing);
-    this.el.play.textContent = playing ? '❚❚ Pause' : '▶ Play path';
+    this.el.play.replaceChildren(playing ? '❚❚' : '▶', el('span', 'wide', playing ? ' Pause' : ' Play path'));
+    this.el.play.setAttribute('aria-label', playing ? 'Pause' : 'Play path');
     this.el.play.setAttribute('aria-pressed', String(Boolean(this.tour)));
     if (document.activeElement !== this.el.time || playing) {
       this.el.time.value = Math.round(TIMELINE_STEPS * this.tourS / Math.max(len, 1e-6));

@@ -32,7 +32,7 @@ viewer:
   slam_maps_folder: /workspace/maps
   slam_base_frame: base_footprint
 
-# "3D Scans" tab: recordings of Environment Reconstruction and the 3D models made from them, in
+# "3D Scans" tab: recordings of Environment Recording and the 3D models made from them, in
 # folders of that feature (relative to workspace_root)
 reconstruction:
   recordings_folder: env_reconstruction/recordings
@@ -123,16 +123,16 @@ features:
         choices:
           640x480x15: 640x480 at 15 fps - enough for navigation, NVBLOX and detection.
           1280x720x15: >
-            1280x720 at 15 fps - for 3D scans with Environment Reconstruction, which get much
+            1280x720 at 15 fps - for 3D scans with Environment Recording, which get much
             sharper. Costs some CPU on the Jetson.
 
   env_reconstruction:
-    display_name: Environment Reconstruction
+    display_name: Environment Recording
     description: >
-      Records a 3D scan of the surroundings while it runs: compressed camera color and depth
-      images plus TF (several MB/s). A PC with an NVIDIA GPU turns the recording into a
-      photorealistic 3D model (Gaussian splatting), which the 3D Scans tab shows. For sharp
-      models set the camera color resolution of Navigation to 1280x720 and drive slowly.
+      Records what a 3D scan needs while it runs: color and depth images, TF and the path of the
+      Lidar SLAM (about 0.5 GB per minute). It does not build the 3D model itself: a PC with an
+      NVIDIA GPU turns the recording into a colored point cloud, see the 3D Scans tab. For sharp
+      colors set the camera color resolution of Navigation to 1280x720. Drive slowly.
     folder: env_reconstruction
     container: env_reconstruction
     requires: [navigation]

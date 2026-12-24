@@ -54,17 +54,17 @@ stops and restarts them, with selectable options, from a web UI and over ROS top
   (`.posegraph`, `.data`) plus a map_server image (`.png`, `.yaml`), see
   [`maps.py`](src/feature_manager/feature_manager/maps.py). Loading stops a running goal; goals
   and trajectories are in the coordinates of the map that is loaded.
-* **3D Scans:** recordings of *Environment Reconstruction* and the 3D point clouds (NVBLOX dots
+* **3D Scans:** recordings of *Environment Recording* and the 3D point clouds (NVBLOX dots
   coloured from the photos) a PC with an NVIDIA GPU builds from them, see
   [`env_reconstruction/README.md`](../env_reconstruction/README.md). The tab lists both and shows
   a model ([`web/scans/points.js`](src/feature_manager/web/scans/points.js): round dots with
   Eye-Dome Lighting): orbit, fly with W A S D, top view, replay the camera path, colour by photo
-  or height, dot size, hide above / below a height, measure distances, screenshot, download the
-  PLY. Older Gaussian splat models are drawn with [Spark](https://sparkjs.dev). It also gives the
+  or height, dot size, hide above / below a height, measure
+  distances (also along waypoints) and areas, screenshot, download the PLY. It also gives the
   command that builds a recording on the PC. The PC talks to
   `/api/reconstruction` ([`reconstruction.py`](src/feature_manager/feature_manager/reconstruction.py)):
   it downloads the recording and the pipeline itself (`pipeline.tar.gz`) and uploads the model.
-  The tab uses three.js r180 (Spark needs it), scoped to `web/scans/` in the import map; the 3D Map
+  The tab uses three.js r180, scoped to `web/scans/` in the import map; the 3D Map
   stays on r160.
 * **Camera tilt:** the *Robot Model (TF)* card shows the camera angle in use; *Set from camera IMU*
   measures it again while the robot stands still on level ground. The `camera_tilt` node of the

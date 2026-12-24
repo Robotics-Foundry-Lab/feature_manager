@@ -8,12 +8,11 @@
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="vendor/xterm.css">
   <link rel="stylesheet" href="style.css">
-  <!-- The 3D Scans tab (scans/, Spark) needs three.js r180; everything else stays on r160 -->
+  <!-- The 3D Scans tab (scans/) uses three.js r180; everything else stays on r160 -->
   <script type="importmap">{
     "imports": { "three": "./vendor/three.module.min.js" },
     "scopes": {
       "./scans/": { "three": "./vendor/three-r180/three.module.min.js", "three/addons/": "./vendor/three-r180/addons/" },
-      "./vendor/spark/": { "three": "./vendor/three-r180/three.module.min.js", "three/addons/": "./vendor/three-r180/addons/" },
       "./vendor/three-r180/": { "three": "./vendor/three-r180/three.module.min.js", "three/addons/": "./vendor/three-r180/addons/" }
     }
   }</script>
@@ -34,6 +33,7 @@
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V5.5a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 7.5h3.5L9 5h6l1.5 2.5H20a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 18V9A1.5 1.5 0 0 1 4 7.5z"/><circle cx="12" cy="13" r="3.5"/></symbol>
     <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9M6.6 6.8a8 8 0 1 0 10.8 0"/></symbol>
     <symbol id="i-logo" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4M9 12h.01M15 12h.01M9 16h6M2 12v3M22 12v3"/></symbol>
   </svg>
@@ -255,9 +255,29 @@
         </div>
       </div>
     </div>
-    <div class="scans-progress" hidden><span></span><div class="scans-progress-bar"><i></i></div></div>
-    <div class="scans-measure-label" hidden></div>
-    <div class="scans-legend" hidden aria-label="Height colours"><span></span><i></i><span></span></div>
+    <div class="scans-measure-labels"></div>
+    <div class="scans-corner">
+      <div class="scans-tools scans-model-only" role="group" aria-label="Measuring tools">
+        <div class="scans-tools-row">
+          <span class="wide">Measure</span>
+          <div class="segmented">
+            <button type="button" class="scans-measure" aria-pressed="false" title="Click two points to measure their distance">Distance</button>
+            <button type="button" class="scans-area" aria-pressed="false" title="Click the corners of an area to measure it">Area</button>
+          </div>
+        </div>
+        <label class="scans-waypoints" title="Measure along any number of points instead of between two" hidden><input type="checkbox"> Waypoints</label>
+        <p class="scans-measure-value" aria-live="polite"></p>
+        <p class="scans-measure-hint"></p>
+        <div class="scans-tools-row scans-tools-actions">
+          <button type="button" class="btn scans-undo" title="Remove the last point (Backspace)" hidden>Undo<span class="wide"> corner</span></button>
+          <button type="button" class="btn scans-remove" title="Delete the selected area (Esc)" hidden>Delete<span class="wide"> area</span></button>
+          <button type="button" class="btn scans-clear" title="Clear everything measured" hidden>Reset</button>
+        </div>
+      </div>
+      <div class="scans-progress" hidden><span></span><div class="scans-progress-bar"><i></i></div></div>
+      <div class="scans-legend" hidden aria-label="Height colours"><span></span><i></i><span></span></div>
+    </div>
+    <div class="scans-menu" role="menu" aria-label="Measurement" hidden></div>
     <aside class="map-panel scans-panel" data-open="true">
       <header class="map-panel-head">
         <h2>3D Scans</h2>
@@ -267,25 +287,25 @@
       <div class="map-panel-body">
         <p class="scans-info"></p>
         <div class="map-settings">
-          <div class="scans-row scans-points-only">Colour
+          <div class="scans-row scans-model-only">Colour
             <div class="segmented scans-color" role="group" aria-label="Colour of the points">
               <button type="button" data-color="photo" title="Colours from the camera images">Photo</button>
               <button type="button" data-color="height" title="Colour by height above the floor">Height</button>
             </div>
           </div>
-          <label class="range scans-points-only">Dot size <output class="scans-size-value"></output>
+          <label class="range scans-model-only">Dot size <output class="scans-size-value"></output>
             <input type="range" class="scans-size" aria-label="Size of the dots">
           </label>
-          <label class="range scans-points-only">Shading <output class="scans-shading-value"></output>
+          <label class="range scans-model-only">Shading <output class="scans-shading-value"></output>
             <input type="range" class="scans-shading" aria-label="Darken edges and depth steps (Eye-Dome Lighting)">
           </label>
-          <label class="range scans-points-only">Points shown <output class="scans-detail-value"></output>
+          <label class="range scans-model-only">Points shown <output class="scans-detail-value"></output>
             <input type="range" class="scans-detail" aria-label="Share of the points drawn; fewer is faster on weak devices">
           </label>
           <label class="range">Hide above <output class="scans-cut-value"></output>
             <input type="range" class="scans-cut" aria-label="Hide the model above this height">
           </label>
-          <label class="range scans-points-only">Hide below <output class="scans-below-value"></output>
+          <label class="range scans-model-only">Hide below <output class="scans-below-value"></output>
             <input type="range" class="scans-below" aria-label="Hide the model below this height">
           </label>
           <label class="check"><input type="checkbox" class="scans-show-path"> Show camera path</label>
@@ -316,16 +336,15 @@
           <button type="button" data-mode="orbit" aria-pressed="true">Orbit</button>
           <button type="button" data-mode="fly" aria-pressed="false">Fly</button>
         </div>
-        <button type="button" class="btn scans-top">Top view</button>
-        <button type="button" class="btn scans-measure" aria-pressed="false" title="Click two points to measure their distance">Measure</button>
-        <button type="button" class="btn scans-reset">Reset view</button>
-        <button type="button" class="btn scans-shot" title="Save the view as PNG">Screenshot</button>
-        <label class="scans-speed" title="Speed in Fly mode (W A S D, Shift 4×) and of the camera path replay. The mouse wheel changes it while flying or replaying.">Speed
+        <button type="button" class="btn scans-top">Top<span class="wide"> view</span></button>
+        <button type="button" class="btn scans-reset">Reset<span class="wide"> view</span></button>
+        <button type="button" class="btn scans-shot" title="Save the view as PNG" aria-label="Screenshot"><svg class="icon narrow" aria-hidden="true"><use href="#i-camera"/></svg><span class="wide">Screenshot</span></button>
+        <label class="scans-speed" title="Speed in Fly mode (W A S D, Shift 4×) and of the camera path replay. The mouse wheel changes it while flying or replaying."><span class="wide">Speed</span>
           <input type="range" class="scans-speed-input" aria-label="Speed for flying and replaying">
           <output class="scans-speed-value"></output>
         </label>
         <div class="scans-timeline" hidden>
-          <button type="button" class="btn scans-play" aria-pressed="false" title="Replay the robot's camera path">▶ Play path</button>
+          <button type="button" class="btn scans-play" aria-pressed="false" title="Replay the robot's camera path"></button>
           <input type="range" class="scans-time" aria-label="Position on the camera path">
           <output class="scans-time-value"></output>
         </div>
