@@ -8,6 +8,8 @@ env_reconstruction/host (also served here as a tarball) and uploads the result:
   <models>/<name>/meta.json         name, source recording, point count, camera path, ...
   <models>/<name>/cloud.ply         point cloud (NVBLOX dots): float x y z, uchar red green blue
   <models>/<name>/preview.jpg       optional thumbnail
+  <models>/<name>/scene.json        optional: floor, walls, identified objects with 3D boxes
+  <models>/<name>/points.bin        with scene.json: segment and "first seen" of every point
 """
 
 import io
@@ -24,7 +26,8 @@ import yaml
 LOG = logging.getLogger('feature_manager.reconstruction')
 
 CLOUD_FILE = 'cloud.ply'  # what the 3D Scans tab draws
-MODEL_FILES = ('meta.json', CLOUD_FILE, 'preview.jpg')
+SCENE_FILES = ('scene.json', 'points.bin')
+MODEL_FILES = ('meta.json', CLOUD_FILE, 'preview.jpg', *SCENE_FILES)
 MAX_UPLOAD = 8 * 1024 ** 3
 MAX_META = 16 * 1024 ** 2
 RECORDING_ID = re.compile(r'^[0-9A-Za-z][0-9A-Za-z_.-]{0,80}$')
@@ -153,6 +156,7 @@ class ReconstructionStore:
             out.append({**summary, 'name': d.name, 'file': CLOUD_FILE,
                         'size': cloud.stat().st_size,
                         'preview': (d / 'preview.jpg').is_file(),
+                        'scene': all((d / f).is_file() for f in SCENE_FILES),
                         'modified': cloud.stat().st_mtime})
         return sorted(out, key=lambda m: m['modified'], reverse=True)
 
@@ -172,9 +176,13 @@ class ReconstructionStore:
 
     def finish_upload(self, part: Path, size: int):
         target = part.with_name(part.name[1:-len('.part')])
-        if target.name == 'meta.json':
+        if target.suffix == '.json':
             json.loads(part.read_text())  # refuse broken JSON
         part.replace(target)
+        if target.name == CLOUD_FILE:
+            # the old analysis belongs to the old points; a new one is uploaded after the cloud
+            for old in SCENE_FILES:
+                (target.parent / old).unlink(missing_ok=True)
         LOG.info('Model %s: received %s (%.1f MB)', target.parent.name, target.name, size / 1e6)
 
     def delete_model(self, name: str):

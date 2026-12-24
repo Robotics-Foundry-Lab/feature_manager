@@ -398,7 +398,7 @@ def create_app(controller: FeatureController, web_dir: Path, nav=None,
             newest = store.list_recordings(recording_now())
             if newest and newest[0]['id'] == rec_id and newest[0]['state'] == 'recording':
                 raise HTTPException(409, 'This recording is still running: stop Environment '
-                                         'Reconstruction first.')
+                                         'Recording first.')
             store.delete_recording(rec_id)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
@@ -424,7 +424,7 @@ def create_app(controller: FeatureController, web_dir: Path, nav=None,
             part = store.upload_target(name, file)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
-        limit = MAX_META if file == 'meta.json' else MAX_UPLOAD
+        limit = MAX_META if file.endswith('.json') else MAX_UPLOAD
         size = 0
         try:
             with open(part, 'wb') as fh:

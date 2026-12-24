@@ -255,6 +255,7 @@
         </div>
       </div>
     </div>
+    <div class="scans-object-labels"></div>
     <div class="scans-measure-labels"></div>
     <div class="scans-corner">
       <div class="scans-tools scans-model-only" role="group" aria-label="Measuring tools">
@@ -291,6 +292,7 @@
             <div class="segmented scans-color" role="group" aria-label="Colour of the points">
               <button type="button" data-color="photo" title="Colours from the camera images">Photo</button>
               <button type="button" data-color="height" title="Colour by height above the floor">Height</button>
+              <button type="button" class="scans-scene-only" data-color="parts" title="One colour per object, wall, floor and ceiling">Parts</button>
             </div>
           </div>
           <label class="range scans-model-only">Dot size <output class="scans-size-value"></output>
@@ -308,7 +310,22 @@
           <label class="range scans-model-only">Hide below <output class="scans-below-value"></output>
             <input type="range" class="scans-below" aria-label="Hide the model below this height">
           </label>
+          <div class="scans-row scans-scene-only">Show
+            <div class="scans-parts" role="group" aria-label="Parts of the model to show">
+              <button type="button" data-part="floor">Floor</button>
+              <button type="button" data-part="wall">Walls</button>
+              <button type="button" data-part="ceiling" title="Ceiling and sloped roof">Ceiling</button>
+              <button type="button" data-part="objects">Objects</button>
+              <button type="button" data-part="other" title="Everything that was not identified">Rest</button>
+            </div>
+          </div>
+          <label class="check scans-scene-only"><input type="checkbox" class="scans-show-boxes"> Show object boxes</label>
           <label class="check"><input type="checkbox" class="scans-show-path"> Show camera path</label>
+        </div>
+        <div class="scans-scene-only scans-found">
+          <p class="scans-room"></p>
+          <h3 class="scans-h scans-objects-head">Objects</h3>
+          <ul class="scans-objects"></ul>
         </div>
         <p class="maps-message scans-message" aria-live="polite"></p>
         <h3 class="scans-h">Models</h3>
@@ -338,6 +355,8 @@
         </div>
         <button type="button" class="btn scans-top">Top<span class="wide"> view</span></button>
         <button type="button" class="btn scans-reset">Reset<span class="wide"> view</span></button>
+        <button type="button" class="btn scans-cutbox" aria-pressed="false" title="Cut the model open with a box">Cut<span class="wide"> box</span></button>
+        <button type="button" class="btn scans-plan-open" title="Floor plan with walls, objects and sizes"><span class="wide">Floor plan</span><span class="narrow">Plan</span></button>
         <button type="button" class="btn scans-shot" title="Save the view as PNG" aria-label="Screenshot"><svg class="icon narrow" aria-hidden="true"><use href="#i-camera"/></svg><span class="wide">Screenshot</span></button>
         <label class="scans-speed" title="Speed in Fly mode (W A S D, Shift 4×) and of the camera path replay. The mouse wheel changes it while flying or replaying."><span class="wide">Speed</span>
           <input type="range" class="scans-speed-input" aria-label="Speed for flying and replaying">
@@ -345,12 +364,20 @@
         </label>
         <div class="scans-timeline" hidden>
           <button type="button" class="btn scans-play" aria-pressed="false" title="Replay the robot's camera path"></button>
+          <button type="button" class="btn scans-build" aria-pressed="false" title="Watch the model appear as the robot saw it" hidden></button>
           <input type="range" class="scans-time" aria-label="Position on the camera path">
           <output class="scans-time-value"></output>
         </div>
         <p class="goal-status scans-hint"></p>
       </div>
     </div>
+    <dialog class="scans-plan" aria-label="Floor plan">
+      <div class="scans-plan-view"></div>
+      <div class="scans-plan-actions">
+        <button type="button" class="btn primary scans-plan-save">Save as PNG</button>
+        <button type="button" class="btn scans-plan-close">Close</button>
+      </div>
+    </dialog>
   </section>
 
   <section id="view-detection" class="det-view" hidden>

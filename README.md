@@ -58,10 +58,13 @@ stops and restarts them, with selectable options, from a web UI and over ROS top
   coloured from the photos) a PC with an NVIDIA GPU builds from them, see
   [`env_reconstruction/README.md`](../env_reconstruction/README.md). The tab lists both and shows
   a model ([`web/scans/points.js`](src/feature_manager/web/scans/points.js): round dots with
-  Eye-Dome Lighting): orbit, fly with W A S D, top view, replay the camera path, colour by photo
-  or height, dot size, hide above / below a height, measure
-  distances (also along waypoints) and areas, screenshot, download the PLY. It also gives the
-  command that builds a recording on the PC. The PC talks to
+  Eye-Dome Lighting): orbit, fly with W A S D, top view, replay the camera path, build the
+  model up as the robot saw it, colour by photo, height or part, dot size, hide above / below a height, measure
+  distances (also along waypoints) and areas, cut it open with a box, screenshot, download the PLY. It also gives the
+  command that builds a recording on the PC. If the PC also analysed the scan (`scene.json` and
+  `points.bin` of the model), it shows the objects found with 3D boxes
+  ([`insight.js`](src/feature_manager/web/scans/insight.js)), hides floor, walls or ceiling, and
+  names walls and objects on the floor plan. The PC talks to
   `/api/reconstruction` ([`reconstruction.py`](src/feature_manager/feature_manager/reconstruction.py)):
   it downloads the recording and the pipeline itself (`pipeline.tar.gz`) and uploads the model.
   The tab uses three.js r180, scoped to `web/scans/` in the import map; the 3D Map

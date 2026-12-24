@@ -77,6 +77,17 @@ def test_model_upload_lists_only_complete_models(store):
     assert [m['size'] for m in store.list_models()] == [5]
 
 
+def test_scene_analysis_belongs_to_its_cloud(store):
+    upload(store, 'Kitchen', 'cloud.ply', b'ply')
+    upload(store, 'Kitchen', 'meta.json', b'{}')
+    assert store.list_models()[0]['scene'] is False
+    upload(store, 'Kitchen', 'scene.json', b'{}')
+    upload(store, 'Kitchen', 'points.bin', b'1234')
+    assert store.list_models()[0]['scene'] is True
+    upload(store, 'Kitchen', 'cloud.ply', b'other points')
+    assert store.list_models()[0]['scene'] is False
+
+
 def test_model_upload_refuses_bad_input(store):
     with pytest.raises(ValueError):
         store.upload_target('Kitchen', 'run.sh')

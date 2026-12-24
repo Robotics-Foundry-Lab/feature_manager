@@ -85,8 +85,16 @@ export function parsePly(bytes) {
   return { positions, colors, count };
 }
 
+// points.bin of the scene analysis: uint16 segment per point, then uint16 "first seen" per point
+// (0..65535 along the camera path). null if it doesn't fit the cloud.
+export function parseSegments(bytes, count) {
+  if (bytes.length !== count * 4) return null;
+  const all = new Uint16Array(bytes.slice().buffer);
+  return { segments: all.slice(0, count), seen: all.slice(count) };
+}
+
 // Random order, so that "points shown" below 100 % thins out the whole model evenly
-export function shuffle({ positions, colors, count }) {
+export function shuffle({ positions, colors, count, segments, seen }) {
   let s = 0x9e3779b9;
   const random = () => {
     s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
@@ -100,17 +108,34 @@ export function shuffle({ positions, colors, count }) {
       const p = positions[a]; positions[a] = positions[b]; positions[b] = p;
       const q = colors[a]; colors[a] = colors[b]; colors[b] = q;
     }
+    for (const list of [segments, seen]) {
+      if (list) [list[i], list[j]] = [list[j], list[i]];
+    }
   }
 }
 
-export const COLOR_MODES = { photo: 0, height: 1 };
+export const COLOR_MODES = { photo: 0, height: 1, parts: 2 };
+// Segments of the scene analysis: the first are parts of the room, objects come after them
+export const PARTS = { other: 0, floor: 1, wall: 2, ceiling: 3 };
+export const FIRST_OBJECT = 10;
+const PALETTE = 256;
 
 const POINT_VERTEX = /* glsl */ `
   attribute vec3 rgb;
   uniform float uSize;     // dot diameter in m
   uniform float uScale;    // pixels per m at 1 m distance
   uniform float uMinPx;
-  uniform int uMode;       // 0 photo, 1 height
+  attribute float segment;
+  attribute float seen;    // 0..1 along the camera path
+  uniform int uMode;       // 0 photo, 1 height, 2 parts and objects
+  uniform sampler2D uPalette;
+  uniform vec4 uParts;     // 1: show other, floor, wall, ceiling
+  uniform float uObjects;  // 1: show the objects
+  uniform float uSelected; // segment that stands out, -1: none
+  uniform float uSeen;     // show what was seen up to here, above 1: all
+  uniform vec4 uBox;       // cutting box: centre x y, cos and sin of its angle
+  uniform vec3 uBoxHalf;   // half its size in x y, 0: off
+  uniform vec2 uBoxZ;
   uniform vec2 uRamp;      // heights of the colour ramp
   uniform vec2 uClip;      // visible heights
   varying vec3 vColor;
@@ -128,7 +153,18 @@ const POINT_VERTEX = /* glsl */ `
 
   void main() {
     vec4 world = modelMatrix * vec4(position, 1.0);
-    if (world.z < uClip.x || world.z > uClip.y) {
+    bool hide = world.z < uClip.x || world.z > uClip.y || seen > uSeen;
+    if (segment < 0.5) hide = hide || uParts.x < 0.5;
+    else if (segment < 1.5) hide = hide || uParts.y < 0.5;
+    else if (segment < 2.5) hide = hide || uParts.z < 0.5;
+    else if (segment < 3.5) hide = hide || uParts.w < 0.5;
+    else hide = hide || uObjects < 0.5;
+    if (uBoxHalf.x > 0.0) {
+      vec2 d = world.xy - uBox.xy;
+      vec2 b = vec2(d.x * uBox.z + d.y * uBox.w, d.y * uBox.z - d.x * uBox.w);
+      hide = hide || abs(b.x) > uBoxHalf.x || abs(b.y) > uBoxHalf.y || world.z < uBoxZ.x || world.z > uBoxZ.y;
+    }
+    if (hide) {
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0);  // outside the view: dropped
       gl_PointSize = 0.0;
       return;
@@ -137,6 +173,17 @@ const POINT_VERTEX = /* glsl */ `
     gl_Position = projectionMatrix * mv;
     gl_PointSize = clamp(uSize * uScale / max(-mv.z, 1e-3), uMinPx, 96.0);
     vColor = uMode == 1 ? turbo((world.z - uRamp.x) / max(uRamp.y - uRamp.x, 1e-3)) : rgb;
+    if (uMode == 2) {
+      // the photo's brightness stays a little, or surfaces would look flat
+      vec3 part = texture2D(uPalette, vec2((mod(segment, ${PALETTE}.0) + 0.5) / ${PALETTE}.0, 0.5)).rgb;
+      vColor = part * (0.65 + 0.5 * dot(rgb, vec3(0.3, 0.59, 0.11)));
+    }
+    if (uSelected >= 0.0) {
+      if (abs(segment - uSelected) < 0.5) vColor = mix(vColor, vec3(1.0, 0.85, 0.4), 0.25);
+      else vColor *= 0.35;
+    }
+    // during the build-up, what has just been seen lights up
+    if (uSeen < 1.0) vColor = mix(vColor, vec3(0.45, 0.75, 1.0), 0.7 * smoothstep(uSeen - 0.02, uSeen, seen));
   }`;
 
 const POINT_FRAGMENT = /* glsl */ `
@@ -190,13 +237,34 @@ const EDL_FRAGMENT = /* glsl */ `
     gl_FragColor = vec4(texture2D(tColor, vUv).rgb * shade, 1.0);
   }`;
 
+// Colour of a segment as [r, g, b] 0..255: quiet ones for the room, clear ones for objects
+export function segmentColor(segment) {
+  if (segment < FIRST_OBJECT) return [[118, 124, 134], [176, 150, 120], [150, 172, 196], [112, 122, 150]][segment] || [118, 124, 134];
+  const c = new THREE.Color().setHSL(((segment - FIRST_OBJECT) * 0.618034 + 0.05) % 1, 0.85, 0.66, THREE.LinearSRGBColorSpace);
+  return [c.r, c.g, c.b].map((v) => Math.round(v * 255));
+}
+
+function palette() {
+  const data = new Uint8Array(PALETTE * 4);
+  for (let i = 0; i < PALETTE; i++) data.set([...segmentColor(i), 255], 4 * i);
+  const texture = new THREE.DataTexture(data, PALETTE, 1);
+  texture.needsUpdate = true;
+  return texture;
+}
+
 export class PointCloud {
-  constructor({ positions, colors, count }) {
+  constructor({ positions, colors, count, segments, seen }) {
     this.positions = positions;
+    this.colors = colors;
+    this.segments = segments || null;
+    this.seen = seen || null;
     this.count = count;
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geometry.setAttribute('rgb', new THREE.BufferAttribute(colors, 3, true));
+    // without the analysis every point is "other" and seen from the start
+    geometry.setAttribute('segment', new THREE.BufferAttribute(segments || new Uint8Array(count), 1));
+    geometry.setAttribute('seen', new THREE.BufferAttribute(seen || new Uint8Array(count), 1, true));
     geometry.computeBoundingBox();
     geometry.computeBoundingSphere();
     this.material = new THREE.ShaderMaterial({
@@ -209,6 +277,14 @@ export class PointCloud {
         uMode: { value: 0 },
         uRamp: { value: new THREE.Vector2(0, 2.5) },
         uClip: { value: new THREE.Vector2(-1e9, 1e9) },
+        uPalette: { value: palette() },
+        uParts: { value: new THREE.Vector4(1, 1, 1, 1) },
+        uObjects: { value: 1 },
+        uSelected: { value: -1 },
+        uSeen: { value: 2 },
+        uBox: { value: new THREE.Vector4(0, 0, 1, 0) },
+        uBoxHalf: { value: new THREE.Vector3() },
+        uBoxZ: { value: new THREE.Vector2() },
       },
     });
     this.object = new THREE.Points(geometry, this.material);
@@ -225,6 +301,47 @@ export class PointCloud {
   setClip(lo, hi) { this.material.uniforms.uClip.value.set(lo, hi); }
   get clip() { return this.material.uniforms.uClip.value; }
 
+  // {other, floor, wall, ceiling, objects}: which parts to draw
+  setParts(show) {
+    const u = this.material.uniforms;
+    u.uParts.value.set(...['other', 'floor', 'wall', 'ceiling'].map((k) => (show[k] === false ? 0 : 1)));
+    u.uObjects.value = show.objects === false ? 0 : 1;
+  }
+
+  set selected(segment) { this.material.uniforms.uSelected.value = segment ?? -1; }
+  // 0..1 along the camera path: only what was seen by then. null: everything
+  set seenUntil(value) { this.material.uniforms.uSeen.value = value ?? 2; }
+
+  // Cutting box {x, y, yaw, half: [x, y], z: [low, high]} or null
+  setBox(box) {
+    const u = this.material.uniforms;
+    if (!box) {
+      u.uBoxHalf.value.set(0, 0, 0);
+      return;
+    }
+    u.uBox.value.set(box.x, box.y, Math.cos(box.yaw), Math.sin(box.yaw));
+    u.uBoxHalf.value.set(box.half[0], box.half[1], 1);
+    u.uBoxZ.value.set(box.z[0], box.z[1]);
+  }
+
+  // The same decision as in the shader, for picking
+  visible(i) {
+    const u = this.material.uniforms;
+    const [x, y, z] = [this.positions[3 * i], this.positions[3 * i + 1], this.positions[3 * i + 2]];
+    if (z < u.uClip.value.x || z > u.uClip.value.y) return false;
+    const segment = this.segments ? this.segments[i] : 0;
+    if (segment <= PARTS.ceiling ? !u.uParts.value.getComponent(segment) : !u.uObjects.value) return false;
+    if (this.seen && this.seen[i] / 65535 > u.uSeen.value) return false;
+    const half = u.uBoxHalf.value;
+    if (half.x > 0) {
+      const b = u.uBox.value;
+      const [dx, dy] = [x - b.x, y - b.y];
+      if (Math.abs(dx * b.z + dy * b.w) > half.x || Math.abs(dy * b.z - dx * b.w) > half.y
+        || z < u.uBoxZ.value.x || z > u.uBoxZ.value.y) return false;
+    }
+    return true;
+  }
+
   // fraction of the (shuffled) points to draw
   setShown(fraction) {
     this.shown = Math.max(1, Math.round(this.count * fraction));
@@ -237,13 +354,18 @@ export class PointCloud {
     this.material.uniforms.uMinPx.value = 1.5 * pixelRatio;
   }
 
-  // The visible point closest to the camera within its own radius (at least minPx) of the
-  // pixel (x, y) in CSS pixels of a canvas of width x height. null: none.
-  pick(camera, x, y, width, height, minPx = 5) {
+  // The visible point at a pixel, see pickIndex. null: none
+  pick(...args) {
+    const i = this.pickIndex(...args);
+    return i < 0 ? null : new THREE.Vector3(...this.positions.subarray(3 * i, 3 * i + 3));
+  }
+
+  // The number of the visible point closest to the camera within its own radius (at least minPx) of the
+  // pixel (x, y) in CSS pixels of a canvas of width x height. -1: none.
+  pickIndex(camera, x, y, width, height, minPx = 5) {
     camera.updateMatrixWorld();
     const m = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements;
     const p = this.positions;
-    const { x: lo, y: hi } = this.clip;
     const perMetre = height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) * this.size / 2;
     let best = -1;
     let bestW = Infinity;
@@ -251,7 +373,6 @@ export class PointCloud {
       const px = p[3 * i];
       const py = p[3 * i + 1];
       const pz = p[3 * i + 2];
-      if (pz < lo || pz > hi) continue;
       const w = m[3] * px + m[7] * py + m[11] * pz + m[15];
       if (w < camera.near || w >= bestW) continue;
       const sx = ((m[0] * px + m[4] * py + m[8] * pz + m[12]) / w * 0.5 + 0.5) * width;
@@ -259,16 +380,17 @@ export class PointCloud {
       const r = Math.max(minPx, perMetre / w);
       const dx = sx - x;
       const dy = sy - y;
-      if (dx * dx + dy * dy <= r * r) {
+      if (dx * dx + dy * dy <= r * r && this.visible(i)) {
         best = i;
         bestW = w;
       }
     }
-    return best < 0 ? null : new THREE.Vector3(p[3 * best], p[3 * best + 1], p[3 * best + 2]);
+    return best;
   }
 
   dispose() {
     this.object.geometry.dispose();
+    this.material.uniforms.uPalette.value.dispose();
     this.material.dispose();
   }
 }

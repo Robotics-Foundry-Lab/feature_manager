@@ -7,13 +7,15 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { EdlPass, PointCloud, parsePly, shuffle } from './points.js';
+import { CutBox, ObjectBoxes, css, floorPlan, robotMarker, sizeText } from './insight.js';
+import { EdlPass, FIRST_OBJECT, PointCloud, parsePly, parseSegments, segmentColor, shuffle } from './points.js';
 
 const SETTINGS_KEY = 'feature-manager.scans';
 const POLL_MS = 5000;
 // m/s when flying (W A S D, Shift: 4x) and replaying the camera path: slider range, logarithmic
 const SPEEDS = [0.05, 5];
 const TIMELINE_STEPS = 1000;
+const TURN_AS_METRES = 0.3; // replay: turning by 1 rad takes as long as driving this far
 const LOOK_SPEED = 0.0035;  // rad per pixel
 const UP = new THREE.Vector3(0, 0, 1);
 const BACKGROUND = 0x0d1014;
@@ -26,7 +28,7 @@ const GRAB_PX = { mouse: 12, touch: 24 }; // a press this close to a corner grab
 const EDGE_PX = { mouse: 8, touch: 18 };  // and this close to an edge of a closed polygon, the edge
 const FLAT_WARN = 0.05;     // area: corners further off their common plane than this (m) are noted
 const DEFAULTS = {
-  mode: 'orbit', cut: null, below: null, path: true, dock: true, color: 'photo', size: 1.5, shading: 1, detail: 1, speed: 0.5,
+  parts: {}, boxes: true, mode: 'orbit', cut: null, below: null, path: true, dock: true, color: 'photo', size: 1.5, shading: 1, detail: 1, speed: 0.5,
 };
 
 function loadSettings() {
@@ -258,7 +260,8 @@ export class ScansView {
     this.settings = { ...DEFAULTS, ...loadSettings() };
     this.data = { recordings: [], models: [] };
     this.running = false;
-    this.model = null;      // {name, meta, info, object, cloud}
+    this.model = null;      // {name, meta, info, object, cloud, scene (analysis of the PC) or null}
+    this.selected = null;   // segment of the selected object
     this.loading = null;    // name being loaded
     this.tour = null;
     // while measuring: {kind: 'distance' | 'area', shapes, active}. A shape is {points: [Vector3],
@@ -281,7 +284,10 @@ export class ScansView {
       models: $('.scans-models'), recordings: $('.scans-recordings'), recState: $('.scans-rec-state'),
       message: $('.scans-message'), progress: $('.scans-progress'), progressText: $('.scans-progress span'),
       progressBar: $('.scans-progress i'), modes: this.root.querySelectorAll('.scans-mode button'),
-      play: $('.scans-play'), timeline: $('.scans-timeline'), time: $('.scans-time'),
+      play: $('.scans-play'), build: $('.scans-build'), cutBox: $('.scans-cutbox'), plan: $('.scans-plan-open'),
+      planDialog: $('.scans-plan'), planSave: $('.scans-plan-save'), planView: $('.scans-plan-view'),
+      parts: this.root.querySelectorAll('.scans-parts button'), showBoxes: $('.scans-show-boxes'),
+      objects: $('.scans-objects'), objectsHead: $('.scans-objects-head'), room: $('.scans-room'), timeline: $('.scans-timeline'), time: $('.scans-time'),
       timeValue: $('.scans-time-value'), reset: $('.scans-reset'), hint: $('.scans-hint'), cut: $('.scans-cut'),
       cutValue: $('.scans-cut-value'), showPath: $('.scans-show-path'), help: $('.scans-help'),
       title: $('.scans-title'), below: $('.scans-below'), belowValue: $('.scans-below-value'),
@@ -314,6 +320,11 @@ export class ScansView {
     this.scene.add(this.grid);
     this.pathLine = null;
 
+    this.boxes = new ObjectBoxes(this.overlay, $('.scans-object-labels'));
+    this.cutBox = new CutBox(this.overlay, (box) => this.model?.cloud.setBox(box));
+    this.robot = robotMarker();
+    this.overlay.add(this.robot);
+
     this.measureGroup = new THREE.Group();
     this.overlay.add(this.measureGroup);
 
@@ -321,15 +332,16 @@ export class ScansView {
     this.orbit.enableDamping = true;
     this.orbit.screenSpacePanning = false;
     this.orbit.maxDistance = 200;
-    this.orbit.addEventListener('start', () => this.stopTour());
+    this.orbit.addEventListener('start', () => this.leavePath());
     this.fly = new FlyControls(this.camera, this.renderer.domElement);
-    this.fly.onUserInput = () => this.stopTour();
+    this.fly.onUserInput = () => this.leavePath();
     this.fly.onSpeed = (speed) => this.setSpeed(speed);
 
     for (const btn of this.el.modes) btn.addEventListener('click', () => this.setMode(btn.dataset.mode));
     // Camera path replay: play / pause, and a timeline to move along the path by hand
     this.tourS = 0; // position on the path in m, kept when the replay is left
-    this.el.play.addEventListener('click', () => (this.tour?.playing ? this.pauseTour() : this.playTour()));
+    this.el.play.addEventListener('click', () => (this.tour?.playing && !this.tour.build ? this.pauseTour() : this.playTour(false)));
+    this.el.build.addEventListener('click', () => (this.tour?.playing && this.tour.build ? this.pauseTour() : this.playTour(true)));
     Object.assign(this.el.time, { min: 0, max: TIMELINE_STEPS, step: 1, value: 0 });
     this.el.time.addEventListener('input', () => this.seekTour(Number(this.el.time.value) / TIMELINE_STEPS * this.pathLength));
     // One speed for flying and replaying: slider 0..100 maps logarithmically onto SPEEDS
@@ -341,7 +353,7 @@ export class ScansView {
     // During the replay the wheel sets the speed instead of zooming (which would leave the
     // replay). Caught on the way down, before the controls on the canvas see it.
     this.el.canvas.addEventListener('wheel', (e) => {
-      if (!this.tour) return;
+      if (!this.tour || this.tour.build) return; // the build-up is watched from outside: zoom
       e.preventDefault();
       e.stopPropagation();
       this.setSpeed(this.settings.speed * (e.deltaY > 0 ? 0.85 : 1.18));
@@ -374,7 +386,7 @@ export class ScansView {
         this.applyLook();
       });
     }
-    if (!['photo', 'height'].includes(this.settings.color)) this.settings.color = 'photo';
+    if (!['photo', 'height', 'parts'].includes(this.settings.color)) this.settings.color = 'photo';
     this.el.dockToggle.addEventListener('click', () => {
       this.settings.dock = !this.settings.dock;
       this.saveSettings();
@@ -395,6 +407,32 @@ export class ScansView {
     this.el.undo.addEventListener('click', () => this.undoPoint());
     this.el.remove.addEventListener('click', () => this.deleteShape(this.measure.active));
     this.el.shot.addEventListener('click', () => { this.wantShot = true; });
+    this.el.cutBox.addEventListener('click', () => this.toggleCutBox());
+    this.el.plan.addEventListener('click', () => this.showPlan());
+    this.el.planDialog.addEventListener('click', (e) => {
+      if (e.target === this.plan) { // larger, around the clicked spot: to read it on a phone
+        const view = this.el.planView;
+        const before = this.plan.getBoundingClientRect();
+        const [x, y] = [(e.clientX - before.left) / before.width, (e.clientY - before.top) / before.height];
+        view.classList.toggle('scans-plan-zoomed');
+        view.scrollTo(x * this.plan.clientWidth - view.clientWidth / 2, y * this.plan.clientHeight - view.clientHeight / 2);
+      }
+      if (e.target === this.el.planDialog || e.target.closest('.scans-plan-close')) this.el.planDialog.close();
+    });
+    this.el.planSave.addEventListener('click', () => this.savePlan());
+    for (const btn of this.el.parts) {
+      btn.addEventListener('click', () => {
+        this.settings.parts = { ...this.settings.parts, [btn.dataset.part]: this.settings.parts[btn.dataset.part] === false };
+        this.saveSettings();
+        this.applyLook();
+      });
+    }
+    this.el.showBoxes.checked = this.settings.boxes;
+    this.el.showBoxes.addEventListener('change', () => {
+      this.settings.boxes = this.el.showBoxes.checked;
+      this.saveSettings();
+    });
+    this.listenForCutBox(); // before the others: its handles lie on top
     this.listenForClicks();
     this.listenForCorners();
     this.listenForMenu();
@@ -422,7 +460,9 @@ export class ScansView {
       if (!down || !e.isPrimary) return;
       const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
       down = null;
-      if (moved < CLICK_PX[pointer(e)] && this.measure && !this.longPressed) this.addMeasurePoint(this.pickAt(e), e);
+      if (moved >= CLICK_PX[pointer(e)] || this.longPressed) return;
+      if (this.measure) this.addMeasurePoint(this.pickAt(e), e);
+      else if (this.model?.scene) this.selectObject(this.objectAt(e));
     });
     dom.addEventListener('dblclick', (e) => {
       if (this.measure) {
@@ -449,6 +489,49 @@ export class ScansView {
         this.undoPoint();
       }
     });
+  }
+
+  // The handles of the cutting box. Like the corners below they go before the camera controls.
+  listenForCutBox() {
+    const box = this.el.canvas;
+    const dom = this.renderer.domElement;
+    const ray = (e) => {
+      const rect = dom.getBoundingClientRect();
+      const caster = new THREE.Raycaster();
+      caster.setFromCamera(new THREE.Vector2((e.clientX - rect.left) / rect.width * 2 - 1, 1 - (e.clientY - rect.top) / rect.height * 2), this.camera);
+      return caster.ray;
+    };
+    const handleAt = (e) => {
+      const rect = dom.getBoundingClientRect();
+      return this.cutBox.handleAt(this.camera, e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height, GRAB_PX[pointer(e)]);
+    };
+    let id = null;
+    box.addEventListener('pointerdown', (e) => {
+      if (id != null) { // a second finger while dragging
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (!e.isPrimary || e.button !== 0) return;
+      const handle = handleAt(e);
+      if (!handle || !this.cutBox.startDrag(handle, ray(e))) return;
+      e.stopImmediatePropagation();
+      id = e.pointerId;
+      box.dataset.handle = 'drag';
+    }, { capture: true });
+    window.addEventListener('pointermove', (e) => {
+      if (id == null) {
+        if (this.cutBox.on && this.running && e.target === dom && !e.buttons && handleAt(e)) box.dataset.handle = 'over';
+        else delete box.dataset.handle;
+      } else if (e.pointerId === id && this.cutBox.drag) this.cutBox.moveDrag(ray(e));
+    });
+    const end = (e) => {
+      if (e.pointerId !== id) return;
+      id = null;
+      this.cutBox.endDrag();
+      delete box.dataset.handle;
+    };
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
   }
 
   // Corners of a measurement can be dragged over the model. Caught on the way down to the canvas,
@@ -758,6 +841,8 @@ export class ScansView {
     this.el.measure.disabled = !loaded;
     this.el.area.disabled = !loaded;
     if (!loaded) this.stopMeasure();
+    this.el.plan.disabled = !loaded;
+    this.el.cutBox.disabled = !loaded;
   }
 
   // The floating controls at the bottom fold into one small button
@@ -925,6 +1010,8 @@ export class ScansView {
     this.stopTour();
     this.stopMeasure();
     this.savedAreas = []; // they belong to this model
+    this.toggleCutBox(false);
+    this.setScene(null);
     if (this.model) {
       this.scene.remove(this.model.object);
       this.model.cloud.dispose();
@@ -945,12 +1032,14 @@ export class ScansView {
   }
 
   // Point cloud from the PLY file
-  makePoints(bytes) {
+  makePoints(bytes, segments) {
     const data = parsePly(bytes);
     if (!data.count) throw new Error('The point cloud is empty');
+    const parts = segments && parseSegments(segments, data.count);
+    Object.assign(data, parts);
     shuffle(data);
     const cloud = new PointCloud(data);
-    return { cloud, object: cloud.object };
+    return { cloud, object: cloud.object, analysed: Boolean(parts) };
   }
 
   async loadModel(name) {
@@ -963,19 +1052,21 @@ export class ScansView {
     try {
       const meta = await (await api(`${base}/meta.json`)).json();
       const bytes = await this.download(`${base}/${info.file}`, info.size, name);
+      const analysis = info.scene ? await this.loadScene(base) : null;
       this.progress(`Preparing ${name}…`, 1);
       // let the progress bar paint before the parsing blocks for a moment
       await new Promise((resolve) => { setTimeout(resolve, 30); });
-      const made = this.makePoints(bytes);
+      const made = this.makePoints(bytes, analysis?.segments);
       this.unloadModel();
       this.scene.add(made.object);
       this.grid.visible = false; // the dots cover the floor
-      this.model = { name, meta, info, ...made };
+      this.model = { name, meta, info, ...made, scene: made.analysed ? analysis.scene : null };
       this.settings.model = name;
       this.saveSettings();
       this.setLoaded(true);
       this.el.title.textContent = name;
       this.el.info.textContent = this.describe();
+      this.setScene(this.model.scene);
       this.buildPath(meta);
       this.setupCut(meta);
       this.applyLook();
@@ -989,6 +1080,114 @@ export class ScansView {
       this.progress(null);
       this.renderLists();
     }
+  }
+
+  // The scene analysis of the PC. A model can be shown without it.
+  async loadScene(base) {
+    try {
+      const [scene, segments] = await Promise.all([
+        api(`${base}/scene.json`).then((res) => res.json()),
+        api(`${base}/points.bin`).then((res) => res.arrayBuffer()),
+      ]);
+      return { scene, segments: new Uint8Array(segments) };
+    } catch (err) {
+      console.warn('No scene analysis:', err);
+      return null;
+    }
+  }
+
+  // Shows the identified objects, or none
+  setScene(scene) {
+    this.root.dataset.scene = String(Boolean(scene));
+    this.selected = null;
+    const objects = scene?.objects || [];
+    this.boxes.set(objects);
+    this.el.objectsHead.textContent = `Objects (${objects.length})`;
+    this.el.objects.replaceChildren(...objects.map((object) => {
+      const li = el('li');
+      const button = el('button', 'scans-object');
+      button.type = 'button';
+      button.dataset.segment = object.segment;
+      button.title = `Seen in ${object.photos} photos, ${Math.round(object.score * 100)} % sure`;
+      const chip = el('i');
+      chip.style.background = css(segmentColor(object.segment));
+      button.append(chip, el('span', '', object.name), el('output', '', sizeText(object.size)));
+      button.addEventListener('click', () => {
+        const again = this.selected === object.segment;
+        this.selectObject(again ? null : object.segment);
+        if (!again) this.lookAtObject(object);
+      });
+      li.append(button);
+      return li;
+    }));
+    if (scene && !objects.length) this.el.objects.append(el('li', 'maps-empty', 'No object was identified in this scan.'));
+    const facts = [];
+    if (scene?.floor?.area) facts.push(`${scene.floor.area.toFixed(1)} m² of floor scanned`);
+    if (scene?.walls?.length) facts.push(`${scene.walls.length} walls, ${scene.walls.reduce((sum, w) => sum + w.area, 0).toFixed(0)} m²`);
+    if (scene?.ceiling) facts.push(`ceiling at ${(scene.ceiling.z - scene.floor.z).toFixed(2)} m`);
+    this.el.room.textContent = facts.join(' · ');
+  }
+
+  selectObject(segment) {
+    this.selected = segment ?? null;
+    this.boxes.select(this.selected);
+    if (this.model) this.model.cloud.selected = this.selected;
+    for (const button of this.el.objects.querySelectorAll('.scans-object')) {
+      button.setAttribute('aria-pressed', String(Number(button.dataset.segment) === this.selected));
+    }
+  }
+
+  // The object under a mouse event, or null
+  objectAt(e) {
+    const { cloud } = this.model;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const i = cloud.pickIndex(this.camera, e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+    return i >= 0 && cloud.segments[i] >= FIRST_OBJECT ? cloud.segments[i] : null;
+  }
+
+  // Moves the camera towards an object: from the side it looks from now, a bit from above
+  lookAtObject(object) {
+    this.stopTour();
+    const target = new THREE.Vector3(...object.center);
+    const away = this.camera.position.clone().sub(target).setZ(0);
+    if (away.lengthSq() < 0.01) away.set(-1, -1, 0);
+    const distance = Math.max(1.2, 1.7 * Math.hypot(...object.size));
+    const to = target.clone().addScaledVector(away.normalize(), distance * 0.8).add(new THREE.Vector3(0, 0, distance * 0.6));
+    if (this.settings.mode === 'fly') this.setMode('orbit');
+    this.flight = { from: this.camera.position.clone(), to, lookFrom: this.orbit.target.clone(), look: target, t: 0 };
+  }
+
+  updateFlight(dt) {
+    const f = this.flight;
+    f.t = Math.min(1, f.t + dt / 0.9);
+    const k = f.t * f.t * (3 - 2 * f.t);
+    this.camera.position.lerpVectors(f.from, f.to, k);
+    this.orbit.target.lerpVectors(f.lookFrom, f.look, k);
+    if (f.t >= 1) this.flight = null;
+  }
+
+  toggleCutBox(on = !this.cutBox.on) {
+    if (on && this.model) this.cutBox.show(this.bounds(), this.model.scene?.yaw || 0);
+    else if (this.cutBox.on) this.cutBox.hide();
+    this.el.cutBox.setAttribute('aria-pressed', String(this.cutBox.on));
+    if (on) this.el.hint.textContent = 'Drag the white dots to cut the model open · Cut box again: show everything';
+    else this.updateHint();
+  }
+
+  showPlan() {
+    if (!this.model) return;
+    this.pauseTour();
+    this.plan = floorPlan({ name: this.model.name, cloud: this.model.cloud, scene: this.model.scene, path: this.path });
+    if (!this.plan) return;
+    this.plan.setAttribute('role', 'img');
+    this.plan.setAttribute('aria-label', `Floor plan of ${this.model.name}`);
+    this.el.planView.classList.remove('scans-plan-zoomed');
+    this.el.planView.replaceChildren(this.plan);
+    this.el.planDialog.showModal();
+  }
+
+  savePlan() {
+    this.plan?.toBlob((blob) => blob && this.saveBlob(blob, `${this.model?.name || 'Scan'} floor plan.png`), 'image/png');
   }
 
   // fetch with a progress bar: models are tens of MB over the robot's Wi-Fi
@@ -1029,7 +1228,17 @@ export class ScansView {
       return;
     }
     this.curve = new THREE.CatmullRomCurve3(this.path.map((p) => p.pos), false, 'centripetal');
-    this.pathLength = this.curve.getLength();
+    // Per photo of the path: metres driven, and the position on the timeline, where turning on the
+    // spot counts too. Otherwise the robot's turns would pass in a blink.
+    this.metres = [0];
+    this.steps = [0];
+    for (let i = 1; i < this.path.length; i++) {
+      const [a, b] = [this.path[i - 1], this.path[i]];
+      const way = a.pos.distanceTo(b.pos);
+      this.metres.push(this.metres[i - 1] + way);
+      this.steps.push(this.steps[i - 1] + way + TURN_AS_METRES * a.dir.angleTo(b.dir) + 1e-6);
+    }
+    this.pathLength = this.steps[this.steps.length - 1];
     this.updateTimeline();
     const geometry = new THREE.BufferGeometry().setFromPoints(this.curve.getSpacedPoints(Math.min(2000, this.path.length * 8)));
     this.pathLine = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: 0x4d8bf5, transparent: true, opacity: 0.8, depthTest: false }));
@@ -1098,9 +1307,11 @@ export class ScansView {
     this.el.detailValue.textContent = `${Math.round(s.detail * 100)} %`;
     this.edl.strength = s.shading;
     const cloud = this.model?.cloud;
+    for (const btn of this.el.parts) btn.setAttribute('aria-pressed', String(s.parts[btn.dataset.part] !== false));
     if (cloud) {
+      cloud.setParts(this.model.scene ? s.parts : {});
       cloud.size = voxel * s.size;
-      cloud.mode = s.color;
+      cloud.mode = s.color === 'parts' && !this.model.scene ? 'photo' : s.color;
       cloud.setShown(s.detail);
       if (this.ramp) cloud.setRamp(this.ramp.min, this.ramp.max);
       if (!PHONE.matches) this.el.detailValue.textContent += ` · ${(cloud.shown / 1e6).toFixed(2)} M`;
@@ -1417,9 +1628,6 @@ export class ScansView {
   // Overview from a corner above the model; in fly mode at the start of the camera path
   resetView() {
     this.stopTour();
-    const box = this.bounds();
-    const center = box.getCenter(new THREE.Vector3());
-    const size = box.getSize(new THREE.Vector3());
     if (this.settings.mode === 'fly' && this.path?.length) {
       const start = this.path[0];
       this.camera.position.copy(start.pos);
@@ -1427,11 +1635,18 @@ export class ScansView {
       this.fly.syncFromCamera();
       return;
     }
+    this.placeOverview();
+    if (this.settings.mode === 'fly') this.fly.syncFromCamera();
+  }
+
+  placeOverview() {
+    const box = this.bounds();
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
     const r = Math.max(size.x, size.y, 2);
     this.camera.position.set(center.x - 0.55 * r, center.y - 0.55 * r, box.max.z + 0.5 * r);
     this.camera.lookAt(center);
     this.orbit.target.copy(center);
-    if (this.settings.mode === 'fly') this.fly.syncFromCamera();
   }
 
   sliderToSpeed(v) {
@@ -1457,7 +1672,9 @@ export class ScansView {
   }
 
   // Puts the camera on the path (paused at the current position) if it is not there yet
-  enterTour() {
+  // build: watched from outside, the model appears as the robot sees it. Otherwise the camera rides
+  // along the path.
+  enterTour(build = Boolean(this.tour?.build)) {
     if (!this.curve) {
       this.message('This model has no camera path.', 'bad');
       return false;
@@ -1467,11 +1684,23 @@ export class ScansView {
       this.tour = { playing: false, shown: 0 };
       this.tourDir = null;
     }
+    if (this.tour.build !== build) {
+      this.tour.build = build;
+      this.flight = null;
+      if (build) {
+        this.selectObject(null);
+        this.setMode('orbit');
+        this.placeOverview();
+        this.tour.spin = true; // the view turns slowly until someone takes hold of it
+      }
+      this.robot.visible = build;
+      this.model.cloud.seenUntil = null;
+    }
     return true;
   }
 
-  playTour() {
-    if (!this.enterTour()) return;
+  playTour(build) {
+    if (!this.enterTour(build)) return;
     if (this.tourS >= this.pathLength - 1e-3) this.tourS = 0; // at the end: from the start
     this.tour.playing = true;
     this.updateTimeline();
@@ -1493,12 +1722,28 @@ export class ScansView {
 
   // Leaves the replay: the camera stays where it is, free to move again
   stopTour() {
+    this.flight = null;
     if (!this.tour) return;
+    const { build } = this.tour;
     this.tour = null;
+    this.robot.visible = false;
+    if (this.model) this.model.cloud.seenUntil = null;
+    if (build) {
+      this.updateTimeline();
+      this.updateHint();
+      return;
+    }
     if (this.settings.mode === 'fly') this.fly.syncFromCamera();
     else this.setMode('orbit');
     this.updateTimeline();
     this.updateHint();
+  }
+
+  // Someone takes hold of the camera: ends the ride along the path, but not the build-up
+  leavePath() {
+    this.flight = null;
+    if (this.tour?.build) this.tour.spin = false;
+    else this.stopTour();
   }
 
   updateTimeline() {
@@ -1506,20 +1751,37 @@ export class ScansView {
     this.updateMoving();
     this.el.timeline.hidden = !this.curve;
     if (!this.curve) return;
-    const playing = Boolean(this.tour?.playing);
+    const running = Boolean(this.tour?.playing);
+    const playing = running && !this.tour.build;
+    const building = running && this.tour.build;
+    this.el.build.hidden = !this.model?.cloud.seen;
+    this.el.build.replaceChildren(building ? '❚❚' : '▶', el('span', 'wide', building ? ' Pause' : ' Build up'), el('span', 'narrow', building ? '' : ' Build'));
+    this.el.build.setAttribute('aria-label', building ? 'Pause' : 'Build up the model');
+    this.el.build.setAttribute('aria-pressed', String(Boolean(this.tour?.build)));
     this.el.play.replaceChildren(playing ? '❚❚' : '▶', el('span', 'wide', playing ? ' Pause' : ' Play path'));
     this.el.play.setAttribute('aria-label', playing ? 'Pause' : 'Play path');
-    this.el.play.setAttribute('aria-pressed', String(Boolean(this.tour)));
-    if (document.activeElement !== this.el.time || playing) {
+    this.el.play.setAttribute('aria-pressed', String(Boolean(this.tour && !this.tour.build)));
+    if (document.activeElement !== this.el.time || running) {
       this.el.time.value = Math.round(TIMELINE_STEPS * this.tourS / Math.max(len, 1e-6));
     }
-    this.el.timeValue.textContent = `${this.tourS.toFixed(1)} / ${len.toFixed(1)} m`;
+    const { i, f } = this.pathAt(this.tourS);
+    const driven = this.metres[i] + f * (this.metres[i + 1] - this.metres[i]);
+    this.el.timeValue.textContent = `${driven.toFixed(1)} / ${this.metres[this.metres.length - 1].toFixed(1)} m`;
     if (this.tour) {
       const left = (len - this.tourS) / this.settings.speed;
-      this.el.hint.textContent = `Camera path · ${playing ? `${formatDuration(left)} left at ` : 'paused · '}`
+      this.el.hint.textContent = this.tour.build
+        ? `The model as the robot saw it · ${running ? `${formatDuration(left)} left at ${this.settings.speed.toFixed(2)} m/s` : 'paused'} · turn and zoom as you like`
+        : `Camera path · ${playing ? `${formatDuration(left)} left at ` : 'paused · '}`
         + `${this.settings.speed.toFixed(2)} m/s · timeline: move along the path · wheel or slider: speed`
         + ' · drag the view to leave the path';
     }
+  }
+
+  // Where s on the timeline lies: between photo i and i + 1 of the path, at the share f
+  pathAt(s) {
+    let i = 0;
+    while (i < this.steps.length - 2 && this.steps[i + 1] < s) i++;
+    return { i, f: THREE.MathUtils.clamp((s - this.steps[i]) / (this.steps[i + 1] - this.steps[i]), 0, 1) };
   }
 
   updateTour(dt) {
@@ -1537,12 +1799,26 @@ export class ScansView {
         this.updateTimeline();
       }
     }
-    const u = this.pathLength ? this.tourS / this.pathLength : 0;
-    const pos = this.curve.getPointAt(u);
+    const { i, f } = this.pathAt(this.tourS);
+    const u = (i + f) / (this.path.length - 1);
+    const pos = this.curve.getPoint(u);
     // view direction: the recorded camera directions, blended between the two nearest keyframes
-    const f = u * (this.path.length - 1);
-    const i = Math.min(Math.floor(f), this.path.length - 2);
-    const dir = this.path[i].dir.clone().lerp(this.path[i + 1].dir, f - i).normalize();
+    const dir = this.path[i].dir.clone().lerp(this.path[i + 1].dir, f).normalize();
+    if (t.build) {
+      this.robot.point(pos, dir);
+      const done = this.tourS >= this.pathLength;
+      this.model.cloud.seenUntil = done ? null : u;
+      if (this.settings.mode === 'fly') {
+        this.fly.update(dt);
+        return;
+      }
+      if (t.spin && t.playing) {
+        const from = this.camera.position.clone().sub(this.orbit.target).applyAxisAngle(UP, 0.12 * dt);
+        this.camera.position.copy(this.orbit.target).add(from);
+      }
+      this.orbit.update();
+      return;
+    }
     // smoothed while playing, the robot turned in jerks
     this.tourDir = this.tourDir && t.playing ? this.tourDir.lerp(dir, Math.min(1, dt * 3)).normalize() : dir;
     this.camera.position.copy(pos);
@@ -1562,6 +1838,7 @@ export class ScansView {
     this.raf = requestAnimationFrame(this.frame);
     const dt = Math.min(0.1, (now - (this.lastFrame || now)) / 1000);
     this.lastFrame = now;
+    if (this.flight) this.updateFlight(dt);
     if (this.tour) this.updateTour(dt);
     else if (this.settings.mode === 'fly') this.fly.update(dt);
     else this.orbit.update();
@@ -1584,6 +1861,15 @@ export class ScansView {
       r.render(this.scene, this.camera);
     }
     this.placeMeasure();
+    const { clientWidth: w, clientHeight: h } = this.el.canvas;
+    this.cutBox.place(this.camera, h);
+    const until = this.tour?.build && this.tourS < this.pathLength ? this.pathAt(this.tourS) : null;
+    const now = until ? (until.i + until.f) / (this.path.length - 1) : 1;
+    this.boxes.place(this.camera, w, h, {
+      shown: this.settings.boxes && this.settings.parts.objects !== false && (!this.tour || this.tour.build) && !this.measure,
+      appeared: (object) => !until || (object.seen ?? 0) <= now,
+      inside: (object) => this.cutBox.contains(object.center),
+    });
     r.autoClear = false;
     r.render(this.overlay, this.camera);
     r.autoClear = true;
@@ -1596,14 +1882,18 @@ export class ScansView {
         this.message('The browser gave no picture of the view.', 'bad');
         return;
       }
-      const a = el('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `${name}.png`;
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      this.saveBlob(blob, `${name}.png`);
     }, 'image/png');
+  }
+
+  saveBlob(blob, name) {
+    const a = el('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
 
   // ------------------------------------------------------------ lifecycle
