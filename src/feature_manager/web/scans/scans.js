@@ -7,7 +7,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { CutBox, ObjectBoxes, css, floorPlan, photoCrop, photoFrame, robotMarker, sizeText } from './insight.js';
+import { CutBox, ObjectBoxes, css, floorPlan, groupObjects, photoCrop, photoFrame, robotMarker, sizeText } from './insight.js';
 import { EdlPass, PointCloud, parsePly, parseSegments, segmentColor, shuffle } from './points.js';
 
 const SETTINGS_KEY = 'feature-manager.scans';
@@ -28,7 +28,7 @@ const GRAB_PX = { mouse: 12, touch: 24 }; // a press this close to a corner grab
 const EDGE_PX = { mouse: 8, touch: 18 };  // and this close to an edge of a closed polygon, the edge
 const FLAT_WARN = 0.05;     // area: corners further off their common plane than this (m) are noted
 const DEFAULTS = {
-  parts: {}, boxes: true, sure: 0, mode: 'orbit', cut: null, below: null, path: true, dock: true, color: 'photo', size: 1.5, shading: 1, detail: 1, speed: 0.5,
+  parts: {}, boxes: true, sure: 0, list: true, mode: 'orbit', cut: null, below: null, path: true, dock: true, color: 'photo', size: 1.5, shading: 1, detail: 1, speed: 0.5,
 };
 
 function loadSettings() {
@@ -290,7 +290,7 @@ export class ScansView {
       sure: $('.scans-sure'), sureValue: $('.scans-sure-value'), photos: $('.scans-photos'), photoDialog: $('.scans-photo'),
       photoView: $('.scans-photo-view'), photoText: $('.scans-photo-text'), photoOutline: $('.scans-photo-outline'),
       photoBack: $('.scans-photo-back'), photoNext: $('.scans-photo-next'),
-      objects: $('.scans-objects'), objectsHead: $('.scans-objects-head'), room: $('.scans-room'), timeline: $('.scans-timeline'), time: $('.scans-time'),
+      objects: $('.scans-objects'), objectsHead: $('.scans-objects-head'), objectsBox: $('.scans-objects-box'), room: $('.scans-room'), timeline: $('.scans-timeline'), time: $('.scans-time'),
       timeValue: $('.scans-time-value'), reset: $('.scans-reset'), hint: $('.scans-hint'), cut: $('.scans-cut'),
       cutValue: $('.scans-cut-value'), showPath: $('.scans-show-path'), help: $('.scans-help'),
       title: $('.scans-title'), below: $('.scans-below'), belowValue: $('.scans-below-value'),
@@ -433,6 +433,11 @@ export class ScansView {
     this.el.showBoxes.checked = this.settings.boxes;
     this.el.showBoxes.addEventListener('change', () => {
       this.settings.boxes = this.el.showBoxes.checked;
+      this.saveSettings();
+    });
+    this.el.objectsBox.open = this.settings.list;
+    this.el.objectsBox.addEventListener('toggle', () => {
+      this.settings.list = this.el.objectsBox.open;
       this.saveSettings();
     });
     this.el.sure.value = this.settings.sure;
@@ -1122,7 +1127,7 @@ export class ScansView {
     this.showPhotos(null);
     const objects = scene?.objects || [];
     this.boxes.set(objects);
-    this.el.objects.replaceChildren(...objects.map((object) => {
+    const row = (object) => {
       const li = el('li');
       const button = el('button', 'scans-object');
       button.type = 'button';
@@ -1139,6 +1144,21 @@ export class ScansView {
       });
       li.append(button);
       return li;
+    };
+    // several of a kind are folded into one row
+    this.el.objects.replaceChildren(...groupObjects(objects).map(({ kind, objects: some }) => {
+      if (some.length === 1) return row(some[0]);
+      const li = el('li', 'scans-group');
+      const head = el('button', 'scans-object scans-kind');
+      head.type = 'button';
+      head.append(el('span', '', kind), el('output'));
+      const list = el('ul');
+      list.hidden = true;
+      list.append(...some.map(row));
+      head.setAttribute('aria-expanded', 'false');
+      head.addEventListener('click', () => this.unfold(li, list.hidden));
+      li.append(head, list);
+      return li;
     }));
     this.applySure();
     if (scene && !objects.length) this.el.objects.append(el('li', 'maps-empty', 'No object was identified in this scan.'));
@@ -1147,6 +1167,12 @@ export class ScansView {
     if (scene?.walls?.length) facts.push(`${scene.walls.length} walls, ${scene.walls.reduce((sum, w) => sum + w.area, 0).toFixed(0)} m²`);
     if (scene?.ceiling) facts.push(`ceiling at ${(scene.ceiling.z - scene.floor.z).toFixed(2)} m`);
     this.el.room.textContent = facts.join(' · ');
+  }
+
+  // Opens or folds the objects of one kind in the list
+  unfold(group, open) {
+    group.querySelector('ul').hidden = !open;
+    group.querySelector('.scans-kind').setAttribute('aria-expanded', String(open));
   }
 
   // Is the detector sure enough of this object for the slider "Min. confidence"?
@@ -1159,8 +1185,13 @@ export class ScansView {
     const objects = this.model?.scene?.objects || [];
     const kept = new Set(objects.filter((object) => this.isSure(object)).map((object) => object.segment));
     this.el.objectsHead.textContent = kept.size < objects.length ? `Objects (${kept.size} of ${objects.length})` : `Objects (${objects.length})`;
-    for (const button of this.el.objects.querySelectorAll('.scans-object')) {
+    for (const button of this.el.objects.querySelectorAll('[data-segment]')) {
       button.parentElement.hidden = !kept.has(Number(button.dataset.segment));
+    }
+    for (const group of this.el.objects.querySelectorAll('.scans-group')) {
+      const left = group.querySelectorAll('li:not([hidden])').length;
+      group.hidden = !left;
+      group.querySelector('output').textContent = left;
     }
     if (this.selected != null && !kept.has(this.selected)) this.selectObject(null);
   }
@@ -1204,8 +1235,11 @@ export class ScansView {
     this.boxes.select(this.selected);
     if (this.model) this.model.cloud.selected = this.selected;
     this.showPhotos(this.model?.scene?.objects.find((object) => object.segment === this.selected));
-    for (const button of this.el.objects.querySelectorAll('.scans-object')) {
-      button.setAttribute('aria-pressed', String(Number(button.dataset.segment) === this.selected));
+    for (const button of this.el.objects.querySelectorAll('[data-segment]')) {
+      const mine = Number(button.dataset.segment) === this.selected;
+      button.setAttribute('aria-pressed', String(mine));
+      const group = mine && button.closest('.scans-group');
+      if (group) this.unfold(group, true); // selected in the model: show it in the list
     }
   }
 

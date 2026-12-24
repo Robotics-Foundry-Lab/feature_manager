@@ -21,6 +21,21 @@ export function sizeText(size) {
   return [a, b, size[2]].map((v) => (v < 0.995 ? v.toFixed(2) : v.toFixed(1))).join(' × ') + ' m';
 }
 
+// "Picture 2" is one of the pictures
+export const kindOf = (name) => name.replace(/\s+\d+$/, '') || name;
+
+// Objects of one kind together, in the order of the first of each: [{kind, objects}]
+export function groupObjects(objects) {
+  const groups = new Map();
+  for (const object of objects) {
+    const kind = kindOf(object.name);
+    const key = kind.toLowerCase();
+    if (!groups.has(key)) groups.set(key, { kind, objects: [] });
+    groups.get(key).objects.push(object);
+  }
+  return [...groups.values()];
+}
+
 function boxMatrix({ center, size, yaw }) {
   return new THREE.Matrix4().compose(new THREE.Vector3(...center),
     new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), yaw), new THREE.Vector3(...size));
