@@ -6,8 +6,8 @@
 // Models are in the robot's map frame (x forward, y left, z up, metres), like the 3D Map tab.
 
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { CutBox, ObjectBoxes, css, groupObjects, photoCrop, photoFrame, robotMarker, sizeText } from './insight.js';
+import { roomControls } from './orbit.js';
 import { drawPlan, outline } from './plan.js';
 import { EdlPass, PointCloud, parsePly, parseSegments, segmentColor, shuffle } from './points.js';
 
@@ -332,10 +332,8 @@ export class ScansView {
     this.measureGroup = new THREE.Group();
     this.overlay.add(this.measureGroup);
 
-    this.orbit = new OrbitControls(this.camera, this.renderer.domElement);
-    this.orbit.enableDamping = true;
+    this.orbit = roomControls(this.camera, this.renderer.domElement);
     this.orbit.screenSpacePanning = false;
-    this.orbit.maxDistance = 200;
     this.orbit.addEventListener('start', () => this.leavePath());
     this.fly = new FlyControls(this.camera, this.renderer.domElement);
     this.fly.onUserInput = () => this.leavePath();
