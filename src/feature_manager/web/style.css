@@ -1367,6 +1367,7 @@ a.btn { text-decoration: none; }
   font: 12px var(--mono); color: var(--text); }
 .scans-legend i { display: block; width: 140px; height: 8px; border-radius: 4px;
   background: linear-gradient(90deg, #30123b, #4662d7, #36aaf9, #1ae4b6, #72fe5e, #c8ef34, #faba39, #f66b19, #ca2a04, #7a0403); }
+.scans-legend[data-ramp="distance"] i { transform: scaleX(-1); }
 .scans-progress { align-self: stretch; min-width: 260px; padding: 10px 12px;
   border-radius: var(--radius); border: 1px solid var(--border); background: var(--panel-bg); backdrop-filter: blur(10px);
   box-shadow: var(--shadow); font-size: 12.5px; display: flex; flex-direction: column; gap: 6px; }

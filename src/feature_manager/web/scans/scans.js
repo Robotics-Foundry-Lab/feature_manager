@@ -388,7 +388,7 @@ export class ScansView {
         this.applyLook();
       });
     }
-    if (!['photo', 'height', 'parts'].includes(this.settings.color)) this.settings.color = 'photo';
+    if (!['photo', 'height', 'distance', 'parts'].includes(this.settings.color)) this.settings.color = 'photo';
     this.el.dockToggle.addEventListener('click', () => {
       this.settings.dock = !this.settings.dock;
       this.saveSettings();
@@ -1364,14 +1364,26 @@ export class ScansView {
       if (this.ramp) cloud.setRamp(this.ramp.min, this.ramp.max);
       if (!PHONE.matches) this.el.detailValue.textContent += ` · ${(cloud.shown / 1e6).toFixed(2)} M`;
     }
-    // colour scale for "Height"
-    const legend = s.color === 'height' && cloud && this.ramp;
+    // colour scale for "Height" and "Distance"
+    const legend = cloud && (s.color === 'distance' || s.color === 'height' && this.ramp);
     this.el.legend.hidden = !legend;
-    if (legend) {
-      const [lo, hi] = this.el.legend.querySelectorAll('span');
-      lo.textContent = `${this.ramp.min.toFixed(1)} m`;
-      hi.textContent = `${this.ramp.max.toFixed(1)} m`;
-    }
+    this.el.legend.dataset.ramp = s.color;
+    this.el.legend.setAttribute('aria-label', s.color === 'distance' ? 'Distance colours' : 'Height colours');
+    if (legend && s.color === 'height') this.showLegend(this.ramp.min, this.ramp.max);
+    if (legend && s.color === 'distance') this.updateDistance();
+  }
+
+  showLegend(...metres) {
+    this.el.legend.querySelectorAll('span').forEach((span, i) => {
+      const text = `${metres[i].toFixed(1)} m`;
+      if (span.textContent !== text) span.textContent = text;
+    });
+  }
+
+  // The colours for the distance follow the camera, also along the path
+  updateDistance() {
+    const { x, y } = this.model.cloud.updateReach(this.camera);
+    this.showLegend(x, y);
   }
 
   // The model point under a mouse event, or null
@@ -1903,6 +1915,7 @@ export class ScansView {
     if (cloud) {
       const size = r.getDrawingBufferSize(new THREE.Vector2());
       cloud.updateScale(this.camera, size.y, r.getPixelRatio());
+      if (this.settings.color === 'distance') this.updateDistance();
       this.edl.dotSize = cloud.size;
       this.edl.render(this.scene, this.camera);
     } else {

@@ -59,7 +59,7 @@ stops and restarts them, with selectable options, from a web UI and over ROS top
   [`env_reconstruction/README.md`](../env_reconstruction/README.md). The tab lists them and shows
   a model ([`web/scans/points.js`](src/feature_manager/web/scans/points.js): round dots with
   Eye-Dome Lighting): orbit, fly with W A S D, top view, replay the camera path, build the
-  model up as the robot saw it, colour by photo, height or part, dot size, hide above / below a height, measure
+  model up as the robot saw it, colour by photo, height, distance from the viewer or part, dot size, hide above / below a height, measure
   distances (also along waypoints) and areas, cut it open with a box, screenshot, download the PLY. The
   recordings are managed on the PC (`./envrec.sh gui`), the tab gives the commands to set it up. If the PC also analysed the scan (`scene.json` and
   `points.bin` of the model), it shows the objects found with 3D boxes
