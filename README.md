@@ -58,12 +58,13 @@ stops and restarts them, with selectable options, from a web UI and over ROS top
   GPU builds from the recordings of *Environment Recording*, see
   [`env_reconstruction/README.md`](../env_reconstruction/README.md). The tab lists them and shows
   a model ([`web/scans/points.js`](src/feature_manager/web/scans/points.js): round dots with
-  Eye-Dome Lighting): orbit, fly with W A S D, top view, replay the camera path, build the
+  Eye-Dome Lighting): orbit, fly with W A S D, top view, replay the camera path (also as the real photos), build the
   model up as the robot saw it, colour by photo, height, distance from the viewer or part, dot size, hide above / below a height, measure
   distances (also along waypoints) and areas, cut it open with a box, screenshot, download the PLY. The
   recordings are managed on the PC (`./envrec.sh gui`), the tab gives the commands to set it up. If the PC also analysed the scan (`scene.json` and
   `points.bin` of the model), it shows the objects found with 3D boxes
-  ([`insight.js`](src/feature_manager/web/scans/insight.js)). The
+  ([`insight.js`](src/feature_manager/web/scans/insight.js)), or without the dots as example 3D models
+  of their kind ([`furniture.js`](src/feature_manager/web/scans/furniture.js)). The
   floor plan ([`plan.js`](src/feature_manager/web/scans/plan.js)) is computed in the browser from a slice of the
   dots. Objects of one kind are
   folded into one row of the list. A selected object shows up to three photos it was found
